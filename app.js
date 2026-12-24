@@ -332,14 +332,14 @@
     var hero = el("div", { class: "card herocard click", role: "button", tabindex: "0", onclick: function () { go("savings"); }, onkeydown: function (e) { if (e.key === "Enter") go("savings"); } },
       el("h3", null, "Savings, " + state.year + " so far", more()),
       el("div", { class: "hero", title: exact(V.savings.total), text: amt(V.savings.total) }),
+      el("p", { class: "walk-line", text: oneLine(DATA.labels.views.savings) }),
       el("div", { class: "hl-row" }, pacePill(sg.pace), deltaChip(V.savings.total, prevView("savings"))),
       sg.goal.cents === null ? el("p", { class: "note", text: "No savings goal is set for " + state.year + ". Set one on the Goals tab and this shows how you stand against it." })
         : [meter(sg), el("p", { class: "note", text: "Goal for the year " + amt(sg.goal.cents) + ". Expected by now " + amt(sg.pace.expected) + "." })],
       el("dl", { class: "facts" },
         el("div", null, el("dt", { text: "Money that came in" }), el("dd", { title: exact(income), text: amt(income) })),
-        el("div", null, el("dt", { text: "Savings rate" }), el("dd", { text: C.percent(rate) }))),
-      el("p", { class: "note", text: "What you kept from pay, rentals and investments after personal spending and the cost of holding the development property." }));
-    var tiles = [["without_development", "view", "Performance without development", "total"], ["total", "view", "Total, everything", "total"], ["rental_net", "measure", "Rental cash flow", "rental"],
+        el("div", null, el("dt", { text: "Savings rate" }), el("dd", { text: C.percent(rate) }))));
+    var tiles = [["without_development", "view", "Performance without development", "total"], ["rental_net", "measure", "Rental cash flow", "rental"],
       ["investment_income", "measure", "Dividends and interest", "investment"], ["personal", "measure", "Personal spending", "spending"], ["own_money_development", "view", "Development, your own money", "development"]].map(function (r) {
       var src = r[1] === "view" ? V[r[0]] : M[r[0]], prev = r[1] === "view" ? prevView(r[0]) : prevMeasure(r[0]);
       var g = goalLine(r[0], r[2], src.total, state.year);
@@ -364,11 +364,50 @@
         return el("tr", { class: "click", onclick: function () { state.open["spend:" + s.name] = true; go("spending"); } }, el("td", null, s.name), barTd(0, -s.total, 0, big, "out"), num(s.total));
       })), el("p", { class: "note", text: "The five largest of " + y.spending.length + " categories." }));
     return [
-      el("div", { class: "cols hero-row" }, hero,
-        trendCard("overview", "Savings through the year", y, { series: [{ name: "Savings", color: X.colors.blue, values: V.savings.months }], goal: sg.goal.cents, height: 250 })),
+      el("div", { class: "cols hero-row walk-row" }, hero, walkCard(y, "overview")),
       el("div", { class: "tiles" }, tiles),
+      trendCard("overview", "Savings through the year", y, { series: [{ name: "Savings", color: X.colors.blue, values: V.savings.months }], goal: sg.goal.cents, height: 220 }),
       el("div", { class: "cols even" }, attention, spend)
     ];
+  }
+
+  /** The notes that belong beside the second number: what it is not, and what is missing from it. */
+  // data built before version 1.3.0 has no one-line wording and no words: fall back to what it does have, never break a tab
+  function oneLine(v) { return v.one_line || v.explain || ""; }
+  function fullLine(v) { return v.one_line ? v.one_line + (v.more ? " " + v.more : "") : v.explain || ""; }
+  function word(key) {
+    var w = DATA.labels.words || {}, g = DATA.labels.measures.capital_gain_distributions || "";
+    return w[key] || { holding: "the mortgage and utilities on the development property", gains_lower: g.charAt(0).toLowerCase() + g.slice(1) }[key] || "";
+  }
+  function totalNotes(y) {
+    return y.walk && y.walk.notes.length ? el("ul", { class: "plain walk-notes" }, y.walk.notes.map(function (n) { return el("li", { text: n.text }); })) : null;
+  }
+  /** From the first number to the second, line by line, with the sentence that names the biggest reason they differ.
+   *  The same card on Overview, Total and Savings. Every word in it comes from the data file, so the tabs cannot disagree. */
+  function walkCard(y, where) {
+    var W = y.walk, L = DATA.labels.views;
+    if (!W) return null;
+    var sums = C.walkSums(W), all = yearLines();
+    function ends(key, cents, cls) {
+      var here = where === key;
+      return el("tr", { class: cls + (here ? "" : " click"), onclick: here ? null : function () { go(key); } },
+        el("td", null, el("span", { class: "sign", text: cls === "walk-end" ? "=" : "" }), L[key].label, here ? null : more()), num(cents));
+    }
+    var rows = [ends(W.from, W.start, "walk-start")];
+    W.lines.forEach(function (st) {
+      var lines = C.walkLines(all, st);
+      rows.push(el("tr", { class: lines.length ? "click" : null, onclick: lines.length ? function () { openLines(st.label, lines, st.group); } : null },
+        el("td", null, el("span", { class: "sign", text: st.total < 0 ? "\u2212" : "+" }), st.label, lines.length ? more() : null), num(Math.abs(st.total))));
+    });
+    rows.push(ends(W.to, W.end, "walk-end"));
+    var T = W.timing;
+    return card(null, null, el("h3", { text: W.title }),
+      table("walk", [th("Line"), th(state.year + " so far", true)], rows),
+      sums.exact && sums.roundsClean ? null : el("p", { class: "note", text: sums.exact ? W.rounding_note : "These lines do not add up. See Things to fix." }),
+      el("p", { class: "walk-line", text: oneLine(L[W.to]) }),
+      el("p", { class: "walk-reason", text: W.reason }),
+      T ? el("p", { class: "walk-timing" + (T.state === "unanswered" || T.state === "amount_missing" || T.state === "unmatched" ? " open" : ""), text: T.text }) : null,
+      where === "total" ? null : totalNotes(y));
   }
 
   /** Rows that build up to a total: each line starts where the one before it ended. */
@@ -398,15 +437,15 @@
     var V = y.views, L = DATA.labels;
     var plan = V.before_development.parts.map(function (k) { return ["measure", k]; }).concat([["view", "before_development"], ["measure", "capital_gain_distributions"],
       ["missing", "Price changes on investments"], ["view", "without_development"], ["measure", "development"], ["measure", "loan_draws"], ["view", "total"]]);
-    var g = goalLine("total", "Total, everything", V.total.total, state.year);
+    var g = goalLine("total", L.views.total.label, V.total.total, state.year);
     var uses = y.uses.map(function (u) { return el("tr", null, el("td", { text: u.label }), num(u.amount)); });
     uses.push(el("tr", { class: "total" }, el("td", { text: "Total traced" }), num(y.uses_total)));
-    var left = card(null, null, el("div", { class: "bar" }, el("h3", { text: "How the total is built" }), el("span", { class: "spacer" }), monthToggle()),
+    var left = card(null, null, el("div", { class: "bar" }, el("h3", { text: "How " + L.views.total.label + " is built" }), el("span", { class: "spacer" }), monthToggle()),
       buildTable("total", y, plan, "Holding costs sit inside development spending and count once here. Pick a line to see its categories and bank lines."));
-    var trend = trendCard("total", "Total through the year", y, { series: [{ name: "Total, everything", color: X.colors.blue, values: V.total.months }], goal: g.goal.cents });
-    var right = card("Where the money went", y.ties ? "The total traced to where it ended up." : "This does not equal the total. See Things to fix.", table(null, [th("Where"), th("Amount", true)], uses, "uses"));
-    return [headline(L.views.total.label, V.total.total, prevView("total"), L.views.total.explain, g.goal.cents === null ? null : g.pace),
-      state.byMonth ? [left, el("div", { class: "cols even" }, trend, right)] : el("div", { class: "cols" }, left, el("div", null, trend, right))];
+    var trend = trendCard("total", L.views.total.label + " through the year", y, { series: [{ name: L.views.total.label, color: X.colors.blue, values: V.total.months }], goal: g.goal.cents });
+    var right = card("Where the money went", y.ties ? L.views.total.label + " traced to where it ended up." : "This does not equal " + L.views.total.label + ". See Things to fix.", table(null, [th("Where"), th("Amount", true)], uses, "uses"));
+    return [headline(L.views.total.label, V.total.total, prevView("total"), fullLine(L.views.total), g.goal.cents === null ? null : g.pace, totalNotes(y)),
+      state.byMonth ? [left, el("div", { class: "cols even" }, trend, right), walkCard(y, "total")] : el("div", { class: "cols" }, el("div", null, walkCard(y, "total"), left), el("div", null, trend, right))];
   }
 
   function tabSavings() {
@@ -427,8 +466,8 @@
         el("div", null, el("dt", { text: "Money that came in" }), el("dd", { title: exact(income), text: amt(income) })),
         el("div", null, el("dt", { text: "Savings rate" }), el("dd", { text: C.percent(rate) }))),
       el("p", { class: "note", text: "Savings rate is savings divided by the money that came in: net pay, other income, rental cash flow, dividends and interest." }));
-    return [headline("Savings", V.savings.total, prevView("savings"), DATA.labels.views.savings.explain, g.pace),
-      state.byMonth ? [left, el("div", { class: "cols even" }, trend, goal)] : el("div", { class: "cols" }, left, el("div", null, trend, goal))];
+    return [headline(DATA.labels.views.savings.label, V.savings.total, prevView("savings"), fullLine(DATA.labels.views.savings), g.pace),
+      state.byMonth ? [left, el("div", { class: "cols even" }, trend, goal), walkCard(y, "savings")] : el("div", { class: "cols" }, el("div", null, left, walkCard(y, "savings")), el("div", null, trend, goal))];
   }
 
   function tabSpending() {
@@ -497,9 +536,9 @@
         return td;
       }
       return el("tr", { class: "click", onclick: function () {
-        openLines(a.label + ": dividends, interest and capital gain distributions", lines.filter(function (t) { return t.a === a.name && t.b === "investment"; }), "category");
+        openLines(a.label + ": dividends, interest and " + word("gains_lower"), lines.filter(function (t) { return t.a === a.name && t.b === "investment"; }), "category");
       } }, el("td", null, a.label, more()), !anyValue ? null : last ? num(last.value) : el("td", { class: "num missing", text: "not on file" }),
-        part(a.income, "investment_income", "dividends and interest"), part(a.capital_gains, "capital_gain_distributions", "capital gain distributions"), addTd,
+        part(a.income, "investment_income", "dividends and interest"), part(a.capital_gains, "capital_gain_distributions", word("gains_lower")), addTd,
         !anyValue ? null : el("td", { class: "num" + (a.ret ? "" : " missing"), "data-v": a.ret ? Math.round(a.ret.ret * 1000000) : null, text: a.ret ? C.percent(a.ret.ret, 2) : "not on file" }));
     });
     rows.push(el("tr", { class: "click", onclick: function () {
@@ -513,13 +552,14 @@
     });
     var g = goalLine("investment_income", "Dividends and interest", M.investment_income.total, state.year);
     var trend = trendCard("investment", "Investment income through the year", y, { modes: ["month", "table"], goal: null, height: 250,
-      series: [{ name: "Dividends and interest", color: X.colors.blue, values: M.investment_income.months }, { name: "Capital gain distributions", color: X.colors.aqua, values: M.capital_gain_distributions.months }] });
+      series: [{ name: "Dividends and interest", color: X.colors.blue, values: M.investment_income.months }, { name: DATA.labels.measures.capital_gain_distributions, color: X.colors.aqua, values: M.capital_gain_distributions.months }] });
     var facts = el("dl", { class: "facts" },
-      el("div", { class: "click", onclick: function () { openMeasure("capital_gain_distributions"); } }, el("dt", null, "Capital gain distributions", more()), el("dd", { title: exact(I.capital_gains_total), text: amt(I.capital_gains_total) })),
+      el("div", { class: "click", onclick: function () { openMeasure("capital_gain_distributions"); } }, el("dt", null, DATA.labels.measures.capital_gain_distributions, more()), el("dd", { title: exact(I.capital_gains_total), text: amt(I.capital_gains_total) })),
+      !(M.investment_costs && M.investment_costs.total) ? null : el("div", { class: "click", onclick: function () { openMeasure("investment_costs"); } }, el("dt", null, DATA.labels.measures.investment_costs, more()), el("dd", { title: exact(M.investment_costs.total), text: amt(M.investment_costs.total) })),
       el("div", null, el("dt", { text: "Money added to the accounts" }), el("dd", { title: exact(added), text: amt(added) })));
-    var head = [th("Account"), anyValue ? th("Value", true) : null, th("Dividends and interest", true), th("Capital gain distributions", true), th("Money added", true), anyValue ? th("Return", true) : null];
+    var head = [th("Account"), anyValue ? th("Value", true) : null, th("Dividends and interest", true), th(DATA.labels.measures.capital_gain_distributions, true), th("Money added", true), anyValue ? th("Return", true) : null];
     return [headline("Dividends and interest", M.investment_income.total, prevMeasure("investment_income"),
-        "Paid into the investment and cash accounts this year. Capital gain distributions are counted apart and are not part of savings." + (anyValue ? "" : " Account values and returns show here once a monthly pull carries each account's value. None is on file yet."), g.goal.cents === null ? null : g.pace, facts),
+        "Paid into the investment and cash accounts this year. " + DATA.labels.measures.capital_gain_distributions + " are counted apart and are not part of savings." + (anyValue ? "" : " Account values and returns show here once a monthly pull carries each account's value. None is on file yet."), g.goal.cents === null ? null : g.pace, facts),
       el("div", { class: "cols even narrow-stack" },
         card("By account", null, table(null, head, rows, "inv-accounts"),
           el("p", { class: "note", text: "Money added is cash moved in from your bank accounts, less cash moved out. Pick a number in that column to see each transfer." + (anyValue ? " " + DATA.labels.investment_return : "") }),
@@ -622,7 +662,7 @@
     });
     rows.push(el("tr", { class: "total" }, el("td", { text: moneyBack ? "Money in, less money out" : "Development spending" }), el("td"), num(view.spending)));
     var openDraws = view.draws ? function () { openLines(view.label + ": construction loan draws", drawLinesOf(shown), "category"); } : null;
-    rows.push(el("tr", { class: "fixed" + (openDraws ? " click" : ""), onclick: openDraws }, el("td", null, "Paid by construction loan draws", openDraws ? more() : null), el("td"), num(view.draws)));
+    rows.push(el("tr", { class: "fixed" + (openDraws ? " click" : ""), onclick: openDraws }, el("td", null, DATA.labels.measures.loan_draws, openDraws ? more() : null), el("td"), num(view.draws)));
     rows.push(el("tr", { class: "total" }, el("td", { text: view.own > 0 ? "Money back to you" : "Paid with your own money" }), el("td"), num(view.own)));
     var rule = DATA.labels.development || {};
 
@@ -666,7 +706,7 @@
       el(tileTag(openDraws), tile(openDraws), el("span", { class: "tile-label" }, "Paid by loan draws"), el("span", { class: "tile-value", title: exact(view.draws), text: amt(view.draws) }), X.spark(view.drawMonths, monthsWithData(y), "Loan draws by month")),
       !all.length ? null : el(tileTag(openDetail), tile(openDetail), el("span", { class: "tile-label" }, rule.detail_label || "Construction costs"), el("span", { class: "tile-value", title: exact(view.detailTotal), text: amt(view.detailTotal) }),
         el("span", { class: "tile-foot" }, el("span", { class: "delta", text: plural(payCount, "payment", "payments") + ", listed below by date" }))));
-    var holding = picked || !D.holding_costs ? null : el("p", { class: "note" }, "Holding costs, the mortgage and utilities on the development property, are " + amt(D.holding_costs) + " of this. They also count against savings. ",
+    var holding = picked || !D.holding_costs ? null : el("p", { class: "note" }, "Holding costs, " + word("holding") + ", are " + amt(D.holding_costs) + " of this. They also count against savings. ",
       el("button", { type: "button", class: "linkbtn", onclick: function () { openMeasure("holding_costs"); } }, "See the lines"));
     return [headline(view.own > 0 ? view.label + ": money back so far" : picked ? picked.label + ": paid with your own money" : "Development paid with your own money", view.own, picked ? undefined : prevView("own_money_development"),
         "Development spending less construction loan draws. Development is counted as spending because Quicken does not carry the project as an asset.", null, null),

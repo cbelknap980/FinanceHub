@@ -276,3 +276,20 @@ ul.attention li .chev { margin-left: auto; }
   .drill td.clip { max-width: 110px; } .drill .scroll { padding: 6px 14px 16px; }
   .fixlist { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* the walk from the first number to the second */
+.cols.hero-row.walk-row { grid-template-columns: minmax(300px, 0.42fr) minmax(0, 1fr); align-items: stretch; }
+table.walk { margin-top: 6px; }
+table.walk thead th { color: var(--muted); font-weight: 500; }
+table.walk td:first-child { white-space: normal; }
+table.walk .sign { display: inline-block; width: 18px; color: var(--muted); font-variant-numeric: tabular-nums; }
+table.walk tr.walk-start td { font-weight: 600; }
+table.walk tr.walk-end td { font-weight: 700; font-size: 19px; border-top: 2px solid var(--line); padding-top: 9px; padding-bottom: 9px; }
+table.walk tr.walk-end .sign { font-size: 15px; }
+.walk-line { color: var(--muted); font-size: 13px; margin: 8px 0 0; max-width: 820px; }
+.walk-reason { margin: 10px 0 0; max-width: 820px; }
+.walk-timing { margin: 8px 0 0; max-width: 820px; color: var(--muted); font-size: 13px; }
+.walk-timing.open { color: var(--ink); background: #fff8e6; border: 1px solid #f0dca8; border-radius: 6px; padding: 7px 10px; }
+ul.walk-notes { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--soft); color: var(--muted); font-size: 12.5px; }
+ul.walk-notes li + li { margin-top: 3px; }
+.hl-side ul.walk-notes { border-top: 0; padding-top: 0; margin-top: 4px; }

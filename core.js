@@ -346,7 +346,26 @@
     return out;
   }
 
-  var api = { money: money, parseMoney: parseMoney, yearFraction: yearFraction, pace: pace, checkGoal: checkGoal, readStore: readStore, goalFor: goalFor, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, cumulative: cumulative, sortBy: sortBy, flip: flip, paceLine: paceLine, change: change, axisLabels: axisLabels, notReturned: notReturned, mergeStore: mergeStore, roundCents: roundCents, sourceProblem: sourceProblem, dataProblem: dataProblem, bankSummary: bankSummary,
+  /** The bank lines behind one line of the walk between two views: in any measure it adds, and in none it leaves out. */
+  function walkLines(lines, step) {
+    return lines.filter(function (t) {
+      return step.add.some(function (k) { return t.k.indexOf(k) !== -1; }) && !(step.less || []).some(function (k) { return t.k.indexOf(k) !== -1; });
+    });
+  }
+  /** Whole cents as the whole dollars shown on screen, as a number. Halves round away from zero, like dollars(). */
+  function wholeDollars(cents) {
+    var abs = Math.abs(Math.round(cents)), whole = Math.floor(abs / 100) + (abs % 100 >= 50 ? 1 : 0);
+    return cents < 0 ? -whole : whole;
+  }
+  /** The walk in cents: whether its lines lead from the start to the end exactly, and whether the whole dollars on screen
+   *  also add up by themselves (they can be a dollar apart while the cents are exact). */
+  function walkSums(walk) {
+    var cents = walk.start, shown = wholeDollars(walk.start);
+    walk.lines.forEach(function (l) { cents += l.total; shown += wholeDollars(l.total); });
+    return { exact: cents === walk.end, roundsClean: shown === wholeDollars(walk.end), gap: walk.end - cents };
+  }
+
+  var api = { walkLines: walkLines, wholeDollars: wholeDollars, walkSums: walkSums, money: money, parseMoney: parseMoney, yearFraction: yearFraction, pace: pace, checkGoal: checkGoal, readStore: readStore, goalFor: goalFor, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, cumulative: cumulative, sortBy: sortBy, flip: flip, paceLine: paceLine, change: change, axisLabels: axisLabels, notReturned: notReturned, mergeStore: mergeStore, roundCents: roundCents, sourceProblem: sourceProblem, dataProblem: dataProblem, bankSummary: bankSummary,
     groupLines: groupLines, sumLines: sumLines, ageDays: ageDays, search: search, usDate: usDate, percent: percent, STORE_SCHEMA: STORE_SCHEMA };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.HubCore = api;
