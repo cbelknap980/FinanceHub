@@ -890,8 +890,8 @@
       var state = s.pull === null ? null : s.matched || (s.diff ? "never" : "now");
       var pill = state === null ? el("span", { class: "pill plain", text: "Not compared" })
         : state === "never" ? el("span", { class: "pill bad", text: "Off by " + C.money(s.diff) })
-        : state === "changed" ? el("span", { class: "pill bad", title: "This account matched the bank pull. Since then a line the bank had confirmed was changed or removed, or a line was added with an old date. Things to fix has the detail.", text: "Off by " + C.money(s.diff) })
-        : state === "earlier" ? el("span", { class: "pill plain", title: "Quicken matched the bank's balance in this pull. The lines added since explain the whole difference, and no bank balance has confirmed them yet.", text: "Matched, then " + plural(s.since, "line", "lines") + " added" })
+        : state === "changed" ? el("span", { class: "pill bad", title: "This account matched the bank pull. Since then a line it held at that moment was removed or given another amount. Things to fix lists the lines.", text: "Off by " + C.money(s.diff) })
+        : state === "earlier" ? el("span", { class: "pill plain", title: "Quicken matched the bank's balance in this pull. The lines added since explain the whole difference, and no bank balance has confirmed them yet." + (s.early ? " " + plural(s.early, "of them is", "of them are") + " dated well before the pull. Things to fix lists what to check." : ""), text: "Matched, then " + plural(s.since, "line", "lines") + " added" })
         : el("span", { class: "pill good", text: "Matches" });
       var since = state !== "earlier" ? el("td", { class: "num nothing", "data-v": 0, text: "" })
         : el("td", { class: "num", "data-v": s.diff, title: "The lines added since this account matched the bank come to " + C.money(s.diff) + ".", text: C.money(s.diff) });
@@ -943,9 +943,11 @@
       years().map(function (y) { return el("option", { value: y, selected: y === state.year }, DATA.years[y] ? y : y + " (plan)"); }));
     var pill = stops || off ? el("button", { type: "button", class: "pill bad", onclick: function () { go("fix"); } }, stops ? plural(stops, "problem stops", "problems stop") + " the numbers" : plural(off, "account", "accounts") + " off")
       : stale !== null ? el("button", { type: "button", class: "pill warn", onclick: function () { go("fix"); } }, "Data is " + stale + " days old")
-      : el("button", { type: "button", class: "pill good", title: !m.pull_file ? null : bank.matched + " of " + DATA.accounts_status.length + " accounts are in the bank pull of " + C.usDate(m.pull_as_of) + " and matched it."
+      : !m.pull_file || !bank.compared ? el("button", { type: "button", class: "pill warn", title: "No account has been compared with a bank balance. Status says what is loaded.", onclick: function () { go("status"); } },
+          !m.pull_file ? "No bank pull loaded" : "Nothing compared with the bank")
+      : el("button", { type: "button", class: "pill good", title: bank.matched + " of " + DATA.accounts_status.length + " accounts are in the bank pull of " + C.usDate(m.pull_as_of) + " and matched it."
           + (bank.moved ? " Lines added since are not confirmed by a bank balance yet." : "") + (bank.missing ? " The others are not in the pull, so nothing has checked them." : ""), onclick: function () { go("status"); } },
-          !m.pull_file ? "No bank pull loaded" : bank.moved ? "Matched the bank on " + C.usDate(m.pull_as_of) + ", " + plural(bank.since, "line", "lines") + " added since"
+          bank.moved ? "Matched the bank on " + C.usDate(m.pull_as_of) + ", " + plural(bank.since, "line", "lines") + " added since"
             : bank.missing ? "Matches the bank pull, " + plural(bank.missing, "account", "accounts") + " not in it" : "Matches the bank pull");
     var top = el("div", { class: "top" }, el("h1", { text: "Finance Hub" }), yearSel, pill,
       el("button", { type: "button", class: "loaded", title: "Built from " + m.export_file + ". Open Status.", onclick: function () { go("status"); } },
