@@ -6,10 +6,11 @@
   var DATA = window.HUB_DATA;
   var START = window.HubStart || { local: true, where: function () { return "The file data/hub-data.js on this computer"; }, lastCheck: function () { return null; } };
   var STORE_KEY = "finance-hub-store";
+  var CHOICE_KEY = "finance-hub-choices";      // a key of its own: a window still open on an older version saves goals without touching it
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   var TABS = [
     ["overview", "Overview"], ["total", "Total"], ["savings", "Savings"], ["spending", "Spending"], ["investment", "Investment"],
-    ["rental", "Rental"], ["development", "Development"], ["goals", "Goals"], ["fix", "Things to fix"], ["save", "Ways to save"],
+    ["rental", "Rental"], ["development", "Development"], ["goals", "Goals"], ["fix", "Things to fix"], ["save", window.HUB_DATA && window.HUB_DATA.recommendations ? window.HUB_DATA.recommendations.rules.names.tab : "Ways to save"],
     ["how", "How it works"], ["status", "Status"]
   ];
   var app = document.getElementById("app");
@@ -41,6 +42,16 @@
     }
     return read;
   }
+  var REC = DATA.recommendations || null;
+  var choices = loadChoices();
+  if (REC && REC.renamed && Object.keys(REC.renamed).some(function (old) { return choices[old]; })) { choices = C.moveChoices(choices, REC.renamed); saveChoices(); }
+  function loadChoices() {
+    try { return C.readChoices(window.localStorage.getItem(CHOICE_KEY)); } catch (e) { return {}; }
+  }
+  function saveChoices() {
+    try { window.localStorage.setItem(CHOICE_KEY, JSON.stringify({ schema: 1, choices: choices })); saveProblem = ""; return true; }
+    catch (e) { saveProblem = "This browser would not save your last choice. It will be lost when this window closes. Use Save a goals file on the Goals tab to keep it."; return false; }
+  }
   var saveProblem = "";
   function saveStore() {
     try { window.localStorage.setItem(STORE_KEY, JSON.stringify({ schema: store.schema, goals: store.goals, notes: store.notes })); saveProblem = ""; return true; }
@@ -66,6 +77,7 @@
   }, true);
   // Another window of the hub saved: take its goals so this window does not overwrite them.
   window.addEventListener("storage", function (e) {
+    if (e.key === CHOICE_KEY) { choices = loadChoices(); state.undo = null; return scheduleRender(); }
     if (e.key !== STORE_KEY) return;
     store = loadStore(); state.undo = null; state.said = "Goals were changed in another window and are now shown here."; scheduleRender();
   });
@@ -289,6 +301,10 @@
         el("p", { class: "note", text: "Pick a row to see its lines." })];
     } else body = lineTable(shown, "drill-lines");
     var total = C.sumLines(shown);
+    if (d.math) return el("aside", { class: "drill" },
+      el("header", null, el("button", { type: "button", class: "close", onclick: function () { state.drill = null; render(); } }, "Close"),
+        el("div", { class: "crumbs", text: "The math, then the lines from Quicken behind it" }), el("h2", { text: d.title })),
+      el("div", { class: "scroll" }, d.math, d.lines.length ? [el("h4", { text: plural(d.lines.length, "line", "lines") + " from Quicken" }), lineTable(d.lines, "drill-lines")] : el("p", { class: "note", text: "No Quicken lines are behind this one." })));
     return el("aside", { class: "drill" },
       el("header", null, el("button", { type: "button", class: "close", onclick: function () { state.drill = null; render(); } }, "Close"), crumbs,
         el("h2", { text: d.picked === null ? d.title : d.picked }), el("div", { class: "sum", title: exact(total), text: amt(total) })),
@@ -366,6 +382,7 @@
     return [
       el("div", { class: "cols hero-row walk-row" }, hero, walkCard(y, "overview")),
       el("div", { class: "tiles" }, tiles),
+      topRecs(),
       trendCard("overview", "Savings through the year", y, { series: [{ name: "Savings", color: X.colors.blue, values: V.savings.months }], goal: sg.goal.cents, height: 220 }),
       el("div", { class: "cols even" }, attention, spend)
     ];
@@ -822,7 +839,7 @@
         card("Spending budget by category", null, table("tight goals", head("Budget"), budgetRows, "budget"), match))];
   }
   function exportGoals() {
-    var blob = new Blob([JSON.stringify({ app: "Finance Hub", schema: store.schema, saved_at: new Date().toISOString(), goals: store.goals, notes: store.notes }, null, 1)], { type: "application/json" });
+    var blob = new Blob([JSON.stringify({ app: "Finance Hub", schema: store.schema, saved_at: new Date().toISOString(), goals: store.goals, notes: store.notes, choices: choices }, null, 1)], { type: "application/json" });
     var a = el("a", { href: URL.createObjectURL(blob), download: "finance-hub-goals-" + new Date().toISOString().slice(0, 10) + ".json" });
     document.body.appendChild(a); a.click(); a.remove();
     state.said = "Goals file saved to your Downloads folder."; render();
@@ -833,12 +850,18 @@
     var reader = new FileReader();
     reader.onload = function () {
       var incoming = C.readStore(String(reader.result), DATA.goal_rules.typed_number_limits.max_abs_cents);
+      var theirChoices = C.readChoices(String(reader.result)), nChoices = Object.keys(theirChoices).length;
       e.target.value = "";
-      if (incoming.unreadable || (!incoming.count && !incoming.notes.length)) { state.said = "That file has no goals or notes the hub can read. Nothing was changed."; return render(); }
-      var before = { goals: JSON.stringify(store.goals), notes: JSON.stringify(store.notes) };
+      if (incoming.unreadable || (!incoming.count && !incoming.notes.length && !nChoices)) { state.said = "That file has no goals, notes or choices the hub can read. Nothing was changed."; return render(); }
+      var before = { goals: JSON.stringify(store.goals), notes: JSON.stringify(store.notes), choices: JSON.stringify(choices) };
+      if (nChoices) { choices = C.mergeChoices(choices, theirChoices); saveChoices(); }
+      if (!incoming.count && !incoming.notes.length) {
+        offerUndo({ label: "Goals file loaded", choices: before.choices });
+        state.said = "Loaded " + file.name + ": " + plural(nChoices, "choice", "choices") + " on recommendations. For the same item the newer choice was kept."; return render();
+      }
       var merged = C.mergeStore(store, incoming), years = Object.keys(incoming.goals), added = merged.notes.length - store.notes.length;
       store.goals = merged.goals; store.notes = merged.notes; saveStore();
-      offerUndo({ label: "Goals file loaded", goals: before.goals, notes: before.notes });
+      offerUndo({ label: "Goals file loaded", goals: before.goals, notes: before.notes, choices: before.choices });
       state.said = "Loaded " + file.name + ": " + (years.length ? plural(incoming.count, "goal", "goals") + " for " + years.join(" and ") + " (other years kept)" : "no goals") + ", " + plural(added, "new note", "new notes") + "." + (incoming.note ? " " + incoming.note : "");
       render();
     };
@@ -892,6 +915,7 @@
       boxes.length ? el("div", { class: "fixlist" }, boxes) : card(null, null, el("p", { text: "Nothing to fix." }))];
   }
   function tabSave() {
+    if (REC) return tabRecs();
     var y = yd();
     if (!y) return noData("Ways to save");
     var cards = y.ideas.map(function (i) {
@@ -912,8 +936,286 @@
         i.items || (i.recurring && i.recurring[0] && i.recurring[0].items) ? el("p", { class: "note", text: "Pick a row to see its lines." }) : null,
         i.recurring && i.count > i.recurring.length ? el("p", { class: "note", text: "The " + i.recurring.length + " largest of " + i.count + " are listed. The number at the top right counts all of them." }) : null);
     });
-    return [el("div", { class: "headline" }, el("div", { class: "hl-main" }, el("h2", { text: "Ways to save, " + state.year })), el("div", { class: "hl-side" }, el("p", { class: "explain", text: "Lists built from your own lines. They are prompts to look, not advice. Click a column name to sort." }))),
+    return [el("p", { class: "banner", text: "These numbers were built before recommendations existed. The Recommendations tab fills in after the next refresh of the numbers." }),
+      el("div", { class: "headline" }, el("div", { class: "hl-main" }, el("h2", { text: "Ways to save, " + state.year })), el("div", { class: "hl-side" }, el("p", { class: "explain", text: "Lists built from your own lines. They are prompts to look, not advice. Click a column name to sort." }))),
       cards.length ? el("div", { class: "cols even" }, el("div", null, cards.filter(function (c, i) { return i % 2 === 0; })), el("div", null, cards.filter(function (c, i) { return i % 2 === 1; }))) : card(null, null, el("p", { text: "Nothing found." }))];
+  }
+
+  // ---------------------------------------------------------------- recommendations
+  function capital(text) { return text ? text.charAt(0).toUpperCase() + text.slice(1) : text; }
+  function fill(text, vals) { return String(text || "").replace(/\{(\w+)\}/g, function (m, k) { return vals[k] === undefined ? "" : vals[k]; }); }
+  /** The list with the saved choices laid over it. The tab and the top of Overview both read this, so they cannot disagree. */
+  function recView() { return C.recView(REC.items, choices, REC.rules, amt); }
+  function choose(it, kind, stateName, reopened) {
+    var before = JSON.stringify(choices), old = choices[it.id], accounts = C.recAccounts(it);
+    // an account whose bank pull is behind: what posted on it after its own date is not on the page yet, so it counts as after the choice
+    var reach = C.recReach(it.follow, accounts), on = reach && reach < (REC.lines_through || REC.through) ? reach : REC.through;
+    var earlier = C.recEarlier(old, !!stateName, on), rooms = it.rooms;
+    // a choice taken back is kept with its time, so an older goals file cannot bring it back
+    choices[it.id] = { state: stateName || "open", on: on, at: new Date().toISOString(), amount: it.amount, kind: kind, event: it.event || "" };
+    // Done after Doing it counts from the day it was marked Doing it: the bill may have dropped, or the room filled, in between
+    var worked = stateName === "done" && old && old.state === "doing" && !reopened;
+    var base = !stateName ? null : worked && old.base ? old.base : C.recBase(it.follow, on, accounts);
+    if (worked) { choices[it.id].from = old.on; choices[it.id].event = old.event; accounts = old.accounts || accounts; rooms = old.rooms || rooms; }
+    if (base) choices[it.id].base = base;
+    if (accounts.length) choices[it.id].accounts = accounts;
+    if (rooms) choices[it.id].rooms = rooms;
+    if (earlier.length) choices[it.id].earlier = earlier;
+    saveChoices();
+    offerUndo({ label: stateName ? "Marked " + REC.rules.names[stateName] : "Choice taken back", choices: before });
+    render();
+  }
+  function choiceCount() { return Object.keys(choices).filter(function (k) { return choices[k].state !== "open"; }).length; }
+  function recButtons(it, kind, st) {
+    var N = REC.rules.names;
+    if (st !== "open") return el("span", { class: "rec-buttons" }, st === "doing" ? el("button", { type: "button", onclick: function (e) { e.stopPropagation(); choose(it, kind, "done"); } }, N.done) : null, el("button", { type: "button", onclick: function (e) { e.stopPropagation(); choose(it, kind, null); } }, N.undo));
+    return el("span", { class: "rec-buttons" }, ["doing", "done", "no"].map(function (k) {
+      return el("button", { type: "button", onclick: function (e) { e.stopPropagation(); choose(it, kind, k, true); } }, N[k]);
+    }));
+  }
+  function recAmount(it) {
+    var N = REC.rules.names, cents = it.amount;
+    if (cents === null || cents === undefined || (!it.ranked && !it.heading && it.finder !== "idea")) return el("div", { class: "rec-amount none" }, el("span", { class: "rec-kind", text: N.not_ranked }));
+    return el("div", { class: "rec-amount", title: exact(cents) }, el("span", { class: "rec-figure", text: (it.up_to ? "up to " : "") + amt(cents) }),
+      el("span", { class: "rec-kind", text: it.heading ? N.short + ", " + (it.x && it.x.period ? it.x.period : "") : kindText(it) }));
+  }
+  function labelPill(it) {
+    var N = REC.rules.names;
+    return el("span", { class: "pill " + (it.label === "firm" ? "good" : it.label === "estimate" ? "plain" : "warn"), title: N.label_means[it.label], text: N.labels[it.label] });
+  }
+  function recPills(it) {
+    var N = REC.rules.names;
+    return el("span", { class: "rec-pills" }, it.heading ? null : labelPill(it),
+      it.stale ? el("span", { class: "pill bad", text: N.stale }) : null,
+      it.reviewed || !REC.review.written ? null : el("span", { class: "pill plain", title: REC.rules.text.page.not_reviewed_tip, text: N.not_reviewed }));
+  }
+  /** The math behind an item. A price per charge is shown to the cent, because it is multiplied; every total is in whole dollars like the rest of the hub. */
+  function mathTable(it, alone) {
+    var P = REC.rules.text.page, rows = it.math.concat(alone && it.alone ? it.alone.math : []);
+    return [table("tight", [th(P.math), th("", true), th("")], rows.map(function (m) {
+      return el("tr", null, el("td", { text: m.l }), m.v === undefined ? cnt(m.n) : m.c ? el("td", { class: "num", "data-v": m.v, text: C.money(m.v) }) : num(m.v), el("td", { class: "note", text: m.t || "" }));
+    })), (it.notes || []).map(function (n) { return el("p", { class: "note", text: n }); }),
+      (it.facts || []).map(function (f) { return el("p", { class: "note", text: fill(P.fact, { what: f.what, source: f.source, date: C.usDate(f.date), until: C.usDate(f.until) }) + (f.stale ? " (" + REC.rules.names.stale + ")" : "") }); }),
+      it.rank_why ? el("p", { class: "note", text: it.rank_why }) : null];
+  }
+  function openRec(it, alone) { state.drill = { title: it.do, lines: it.items || [], math: mathTable(it, alone), groupBy: "category", picked: null }; render(); }
+  function followText(follow, choice) {
+    var r = C.recFollow(follow, choice.from || choice.on, REC.lines_through || REC.through, choice.base, choice), F = REC.rules.follow, v = {};
+    Object.keys(r.vals).forEach(function (k) {
+      var x = r.vals[k];
+      if (k === "out") return;
+      v[k] = k === "list" ? x.map(function (g) { return g[0] + " at " + amt(g[1]); }).join(", ") : k === "date" || k === "through" ? C.usDate(x) : k === "n" || k === "label" || k === "why" ? x : k === "dir" ? F[x] : amt(x);
+    });
+    v.s = r.vals.n === 1 ? "" : "s"; v.after = REC.rules.fees_after;
+    var text = r.key === "none" && r.vals.why ? r.vals.why : fill(F[r.key], v);
+    // the bank has not confirmed this account as far as the export runs: say how far the line above can see
+    var reach = C.recReach(follow, choice.accounts);
+    (r.vals.out || []).forEach(function (o) {
+      var rentsOf = function (l) { return l.length ? l.map(amt).join(", ") : F.raise_empty; };
+      text += " " + fill(o.short ? F.raise_short : F.raise_out, { where: o.where, n: o.months, of: r.vals.n, s: r.vals.n === 1 ? "" : "s", then: rentsOf(o.then), now: rentsOf(o.now) });
+    });
+    return text + (choice.until ? " " + fill(REC.rules.text.page.until, { date: C.usDate(choice.until) }) : reach && reach < REC.export_through ? " " + fill(F.behind, { date: C.usDate(reach) }) : "");
+  }
+  /** What each Done on an item really saved: the earlier ones, then the last one, also while the item is open again because of something new. */
+  function savedText(follow, c, st) {
+    var marks = c ? (c.earlier || []).concat(st.state === "done" || (st.again && st.again.state === "done") ? [c] : []) : [];
+    return marks.map(function (m) { return markedText(m) + " " + followText(follow, m); });
+  }
+  function savedLines(cls, follow, c, st) { return savedText(follow, c, st).map(function (t) { return el(cls === "note" ? "div" : "p", { class: cls, text: t }); }); }
+  /** What kind of amount an item has. A list of charges still open whose prices do not all hold still is not simply a year. */
+  function kindText(it) {
+    var K = REC.rules.names.kinds, ch = choices, mixed = (it.parts || []).some(function (p) { return p.steady === false && C.recState({ amount: p.amount, kind: "year", event: p.event }, ch[p.id], REC.rules.floors).state === "open"; });
+    return mixed ? K.mixed : K[it.kind] || "";
+  }
+  /** When a choice was made, and the date the bank lines reached then: what posted after that date is what the follow-up counts. */
+  function markedText(c) {
+    var day = /^\d{4}-\d\d-\d\d/.test(c.at || "") ? c.at.slice(0, 10) : c.on;
+    if (c.from) return fill(REC.rules.text.page.marked_from, { state: REC.rules.names[c.state], day: C.usDate(day), on: C.usDate(c.from), was: REC.rules.names.doing });
+    return fill(REC.rules.text.page.marked, { state: REC.rules.names[c.state], day: C.usDate(day), on: C.usDate(c.on) });
+  }
+  function opener(fn) { return { role: "button", tabindex: "0", onclick: fn, onkeydown: function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); } } }; }
+  /** One recommendation. alone: a short rental with nothing open under it, shown with its own next step and buttons. */
+  function recCard(it, st, kids, rank, alone) {
+    var N = REC.rules.names, T = REC.rules.text, P = T.page, s = st[it.id], open = s.state === "open" || s.state === "parts";
+    var hasParts = (it.parts || []).length > 0;
+    var parts = hasParts ? table("tight", [th(P.charge), th(it.parts.some(function (p) { return p.steady === false; }) ? P.a_year_mixed : P.a_year, true), th("")], it.parts.map(function (p) {
+      var ps = st[p.id], c = choices[p.id];
+      return el("tr", { class: ps.state === "open" ? null : "quiet", "data-part": p.id }, el("td", null, p.l, ps.state !== "open" ? el("span", { class: "pill plain", text: N[ps.state] }) : null,
+        ps.again ? el("div", { class: "note", text: fill(p.resumed ? T.charging_again : T.price_rose, { state: N[ps.again.state], on: C.usDate(ps.again.on) }) }) : null,
+        ps.back ? el("div", { class: "note", text: fill(T.back, { then: amt(ps.back.then), now: amt(ps.back.now) }) }) : null,
+        savedLines("note", p.follow, c, ps)), num(p.amount), el("td", null, recButtons(p, "year", ps.state)));
+    }), "rec-parts") : null;
+    var c = choices[it.id], attrs = opener(function () { openRec(it, alone); });
+    attrs.class = "rec-main click"; attrs.title = P.see_math;
+    var showNext = !it.heading || alone, foot = !((it.heading && !alone) || hasParts);
+    return el("div", { class: "rec" + (it.heading ? " rec-heading" : "") + (open ? "" : " rec-quiet") + (foot ? " has-foot" : ""), "data-rec": it.id },
+      el("div", attrs,
+        it.heading ? null : el("span", { class: "rec-rank" + (rank ? "" : " none"), text: rank ? String(rank) : "" }),
+        el("div", { class: "rec-text" }, el("h4", null, it.do, more()), el("p", { text: it.why }),
+          showNext ? el("p", { class: "rec-next" }, el("b", { text: "Next step: " }), alone && it.alone ? it.alone.next : it.next) : null,
+          s.again ? el("p", { class: "note", text: fill(T.handled_before, { state: N[s.again.state], on: C.usDate(s.again.on) }) + (s.again.worth ? " " + fill(T.posted_since, { worth: amt(s.again.worth) }) : "") + (it.left ? " " + fill(T.asked_before, { n: it.left, s: it.left === 1 ? "" : "s", state: N[s.again.state], on: C.usDate(s.again.on) }) : "") }) : null,
+          s.back ? el("p", { class: "note", text: fill(T.back, { then: amt(s.back.then), now: amt(s.back.now) }) }) : null,
+          it.needs && !it.ranked && !it.heading ? el("p", { class: "note" }, el("b", { text: N.needs + ": " }), it.needs) : null,
+          savedLines("rec-follow", it.follow, c, s),
+          s.state === "doing" && c ? el("p", { class: "note", text: markedText(c) }) : null),
+        el("div", { class: "rec-side" }, recAmount(it), recPills(it))),
+      parts,
+      foot ? el("div", { class: "rec-foot" }, recButtons(it, it.kind, s.state)) : null,
+      kids && kids.length ? el("div", { class: "rec-kids" }, kids) : null);
+  }
+  function topRecs() {
+    if (!REC) return null;
+    var V = recView(), plain = {}, N = REC.rules.names, P = REC.rules.text.page;
+    Object.keys(V.state).forEach(function (k) { plain[k] = V.state[k].state; });
+    var top = C.recTop(V.items, plain, REC.rules.top.count);
+    return card(null, null, el("div", { class: "bar" }, el("h3", { text: N.top }), el("span", { class: "spacer" }), el("button", { type: "button", onclick: function () { state.recView = "recs"; go("save"); } }, N.see_all)),
+      top.length ? el("div", { class: "top3" }, top.map(function (it, i) {
+        return el("button", { type: "button", class: "top3-item", "data-rec": it.id, onclick: function () { state.recView = "recs"; go("save"); openRec(it); } },
+          el("span", { class: "rec-rank", text: String(i + 1) }), el("span", { class: "top3-text", text: it.do }),
+          el("span", { class: "top3-amount", title: exact(it.amount) }, (it.up_to ? "up to " : "") + amt(it.amount), el("small", { text: " " + kindText(it) })),
+          labelPill(it));
+      })) : el("p", { text: P.nothing_open }),
+      el("p", { class: "note", text: P.top_note }));
+  }
+  /** The switch at the top of the tab: the recommendations, or one of the two lists behind them (rules/recurring.json). */
+  function recSwitch() {
+    var O = DATA.outline;
+    if (!O || !O.years[state.year]) return null;
+    return el("div", { class: "bar rec-switch" }, toggle([["recs", REC.rules.names.tab], ["recurring", O.rules.names.recurring], ["big", fill(O.rules.names.big, { year: state.year })]],
+      state.recView || "recs", function (v) { state.recView = v; state.drill = null; render(); }));
+  }
+  /** The accounts whose lines are not used, said the same way on all three views of the tab. */
+  function leftOut(list) {
+    return (list || []).map(function (o) { return el("p", { class: "note flagnote", text: fill(REC.rules.text.left_out, { lines: o.lines, s: o.lines === 1 ? "" : "s", account: o.account, why: o.why }) }); });
+  }
+  function rowLines(row) { return row.ix.map(function (i) { return DATA.tx[i]; }); }
+  /** Recurring expenses: one row per bill, in groups that open. Every amount is the sum of the lines the row opens. */
+  function tabRecurring() {
+    var O = DATA.outline, T = O.rules.text, L = T.cols, R = O.years[state.year].recurring, rows = [], byId = {};
+    REC.items.forEach(function (it) { byId[it.id] = it; });
+    // a click on a column name sorts the bills inside each group, and the groups by their totals
+    var chosen = state.sort.recurring, by = {}, pick;
+    by[L.what] = function (r) { return r.l; }; by[L.how] = function (r) { return O.rules.how[r.how]; }; by[L.each] = function (r) { return r.high; };
+    by[L.last] = function (r) { return r.last; }; by.paid = function (r) { return r.paid; };
+    pick = chosen && by[chosen.name];
+    function usual(r) {
+      var text = r.low === r.high ? amt(r.low) : fill(T.range, { low: amt(r.low), high: amt(r.high) });
+      if (r.odd) text = fill(T.odd, { amount: text, n: r.odd });
+      return r.by_month ? fill(T.by_month, { amount: text }) : text;
+    }
+    R.groups.forEach(function (g) {
+      var key = "recurring:" + g.key, open = state.open[key] === undefined ? g.open : state.open[key];
+      var attrs = opener(function () { state.open[key] = !open; render(); });
+      attrs.class = "click" + (open ? " opened" : ""); attrs["data-group"] = g.key; attrs["aria-expanded"] = open ? "true" : "false";
+      rows.push(el("tr", attrs, el("td", { "data-s": g.label }, caret(open), g.label, el("span", { class: "sub-count", text: plural(g.rows.length, "bill", "bills") })), el("td"), el("td"), el("td"), num(g.paid)));
+      if (open) (pick ? C.sortBy(g.rows, function (r) { var v = pick(r); return { n: typeof v === "number" ? v : null, s: String(v) }; }, chosen.mode) : g.rows).forEach(function (r) {
+        var line = opener(function () { openLines(r.l, rowLines(r), "category"); }), linked = byId[r.rec];
+        line.class = "click child" + (r.stopped || r.how === "once" ? " quiet" : ""); line["data-row"] = r.id;
+        rows.push(el("tr", line, el("td", { "data-s": r.l }, r.l, more(),
+            linked ? el("button", { type: "button", class: "linkish", title: linked.do, onclick: function (e) { e.stopPropagation(); state.recView = "recs"; openRec(linked); }, onkeydown: function (e) { e.stopPropagation(); } }, T.linked) : null),
+          el("td", { text: O.rules.how[r.how] }),
+          el("td", { class: "num", "data-v": r.high, title: r.low === r.high ? exact(r.low) : exact(r.low) + " to " + exact(r.high), text: usual(r) }),
+          el("td", { class: "date", "data-s": r.last }, r.stopped ? el("span", { class: "pill plain", text: fill(T.stopped, { date: C.usDate(r.last) }) }) : C.usDate(r.last)), num(r.paid)));
+      });
+    });
+    rows.push(el("tr", { class: "total" }, el("td", { colspan: "4", text: O.rules.names.recurring }), num(R.paid)));
+    return [headline(O.rules.names.recurring, R.paid, undefined, fill(T.recurring_note, { date: C.usDate(O.through) }), null, [el("p", { class: "note", text: T.recurring_left_out }), leftOut(O.left_out)]),
+      card(null, null, table("tight outline", [th(L.what), th(L.how), th(L.each, true), th(L.last), th(fill(L.paid, { year: state.year }), true, "paid")], rows, "recurring"))];
+  }
+  /** The year's big purchases, largest first. */
+  function tabBig() {
+    var O = DATA.outline, T = O.rules.text, L = T.cols, B = O.years[state.year].big, name = fill(O.rules.names.big, { year: state.year });
+    var all = !!state.open.big, list = all ? B.items : B.items.slice(0, O.rules.show), floor = { floor: amt(O.rules.floor) };
+    var rows = list.map(function (b) {
+      var line = opener(function () { openLines(b.l, rowLines(b), "category"); });
+      line.class = "click"; line["data-big"] = b.d + "|" + b.l;
+      return el("tr", line, dateTd(b.d), el("td", { "data-s": b.l }, b.l, more(), b.note ? el("div", { class: "note", text: b.note }) : null,
+          b.back ? el("div", { class: "note", text: fill(T.came_back, { date: C.usDate(b.back) }) }) : null,
+          b.came_in ? el("div", { class: "note", text: fill(T.came_in, { date: C.usDate(b.came_in) }) }) : null),
+        el("td", { text: b.cat || "No category" }), el("td", { text: b["for"] }), num(b.v));
+    });
+    var hero = el("div", { class: "headline" }, el("div", { class: "hl-main" }, el("h2", { text: name }), el("div", { class: "hl-row" }, el("span", { class: "hero", title: exact(B.total), text: amt(B.total) }))),
+      el("div", { class: "hl-side" }, el("p", { class: "explain", text: fill(T.big_note, { floor: floor.floor, n: B.items.length, s: B.items.length === 1 ? "" : "s", total: amt(B.total), date: C.usDate(O.through) }) + (B.back ? " " + fill(T.big_back, { back: amt(B.back) }) : "") }),
+        el("p", { class: "note", text: T.big_left_out }), leftOut(O.left_out)));
+    return [hero, card(null, null, rows.length ? table("tight", [th(L.date), th(L.bought), th(L.cat), th(L["for"]), th(L.amount, true)], rows, "big") : el("p", { text: fill(T.big_none, floor) }),
+      B.items.length > O.rules.show ? el("div", { class: "bar more-bar" }, el("button", { type: "button", "data-more": "big", onclick: function () { state.open.big = !all; render(); } }, fill(all ? T.show_fewer : T.show_all, { n: all ? O.rules.show : B.items.length }))) : null)];
+  }
+  function tabRecs() {
+    var sw = recSwitch();
+    if (sw && state.recView === "recurring") return [sw, tabRecurring()];
+    if (sw && state.recView === "big") return [sw, tabBig()];
+    return [sw, recList()];
+  }
+  function recList() {
+    var N = REC.rules.names, T = REC.rules.text, P = T.page, V = recView(), st = V.state, items = V.items;
+    var byId = {}; items.forEach(function (it) { byId[it.id] = it; });
+    function is(it, name) { return st[it.id].state === name; }
+    function folded(it) { return items.filter(function (x) { return x.under === it.id; }); }
+    function causes(it) { return items.filter(function (x) { return x.group === it.group && !x.heading && !x.under && is(x, "open") && x.kind !== "once"; }); }
+    var n = 0;
+    function cardFor(it, numbered) {
+      var rank = numbered && !it.heading ? (n += 1) : null, under = it.heading ? causes(it) : [];
+      var kids = under.map(function (x) { return recCard(x, st, null, x.ranked && x.score && !x.stale ? (n += 1) : null); });
+      folded(it).forEach(function (x) { kids.push(el("p", { class: "note click", "data-under": x.id, onclick: function () { openRec(x); } }, fill(T.covers, { title: x.do }), more())); });
+      return recCard(it, st, kids, rank, it.heading && !under.length);
+    }
+    var headed = {}; items.forEach(function (it) { if (it.heading && is(it, "open")) headed[it.group] = true; });
+    var openYear = items.filter(function (it) { return is(it, "open") && it.kind !== "once" && !it.under && !(it.group && headed[it.group] && !it.heading); });
+    var ranked = openYear.filter(function (it) { return (it.heading && causes(it).length) || (it.ranked && it.score && !it.stale); });
+    var unranked = openYear.filter(function (it) { return ranked.indexOf(it) === -1; });
+    var once = items.filter(function (it) { return is(it, "open") && it.kind === "once" && !it.under; });
+    // every open recommendation counts once, wherever it is shown: a heading with causes under it is a result, not a recommendation
+    var count = items.filter(function (it) { return is(it, "open") && !it.under && !(it.heading && causes(it).length); }).length;
+    var needs = items.filter(function (it) { return is(it, "open") && it.needs; });
+    // what he set aside stays quiet here too
+    var ch = REC.changes, told = (ch.list || []).filter(function (c) { return (st[c.id] || choices[c.id] || {}).state !== "no"; });
+    var changed = card(N.changed, ch.first ? T.first_list : fill(T.since, { date: C.usDate(ch.since) }),
+      ch.first ? null : told.length ? el("ul", { class: "plain changes" }, told.map(function (c) {
+        return el("li", { class: byId[c.id] ? "click" : null, onclick: byId[c.id] ? function () { openRec(byId[c.id]); } : null },
+          el("span", { class: "pill " + (c.what === "solved" ? "good" : c.what === "new" || c.what === "bigger" ? "warn" : "plain"), text: N.changes[c.what] }), el("span", { text: " " + c.text }));
+      })) : el("p", { text: T.none_since }), !ch.first && told.length && choiceCount() ? el("p", { class: "note", text: P.changed_note }) : null);
+    function foldCard(key, label, count, body) {
+      var isOpen = !!state.open[key];
+      return card(null, null, el("button", { type: "button", class: "fold", "data-fold": key, onclick: function () { state.open[key] = !isOpen; render(); } }, caret(isOpen), label + " (" + count + ")"), isOpen ? body() : null);
+    }
+    function fold(name, label) {
+      var list = items.filter(function (it) { return is(it, name); });
+      var partsHere = []; items.forEach(function (it) { (it.parts || []).forEach(function (p) { if (st[p.id].state === name) partsHere.push(p); }); });
+      var past = Object.keys(REC.past || {}).filter(function (id) { return choices[id] && choices[id].state === name; });
+      if (!list.length && !past.length && !partsHere.length) return null;
+      return foldCard("recfold:" + name, label, list.length + past.length + partsHere.length, function () {
+        return [list.map(function (it) { return recCard(it, st, null, null, it.heading); }),
+          partsHere.map(function (p) {
+            var c = choices[p.id];
+            return el("div", { class: "rec rec-quiet", "data-part": p.id }, el("div", { class: "rec-text" }, el("h4", { text: fill(P.inside, { part: p.l, name: REC.rules.finders.repeat }) }),
+              savedLines("rec-follow", p.follow, c, st[p.id]), name !== "done" && c ? el("p", { class: "note", text: markedText(c) }) : null),
+              el("div", { class: "rec-foot" }, recButtons(p, "year", name)));
+          }),
+          past.map(function (id) {
+            var p = REC.past[id], c = choices[id];
+            return el("div", { class: "rec rec-quiet" }, el("div", { class: "rec-text" }, el("h4", { text: p.title }), el("p", { class: "note", text: N.gone + "." }),
+              savedLines("rec-follow", p.follow, c, { state: name === "doing" ? "done" : name })),
+              el("div", { class: "rec-foot" }, recButtons({ id: id, amount: p.amount, event: p.event, follow: p.follow }, p.kind, name)));
+          })];
+      });
+    }
+    return [
+      el("div", { class: "headline" }, el("div", { class: "hl-main" }, el("h2", { text: N.tab }), el("div", { class: "hero", text: String(count) }), el("p", { class: "explain", text: fill(P.hero, { date: C.usDate(REC.through) }) })),
+        el("div", { class: "hl-side" }, el("p", { class: "explain", text: P.intro }),
+          el("p", { class: "note", text: REC.review.status }),
+          leftOut(REC.left_out))),
+      card(N.open_list, null, ranked.length ? ranked.map(function (it) { return cardFor(it, true); }) : el("p", { text: P.nothing_ranked }),
+        unranked.length ? [el("h4", { class: "rec-sub", text: N.unranked }), unranked.map(function (it) { return cardFor(it, false); })] : null),
+      once.length ? card(N.once, P.once_note, once.map(function (it) { return recCard(it, st, null, null); })) : null,
+      needs.length ? card(N.needs, P.needs_note, el("ul", { class: "plain" }, needs.map(function (it) {
+        return el("li", opener(function () { openRec(it); }), el("b", { text: capital(it.about || REC.rules.finders[it.finder]) + ": " }), el("span", { text: it.needs }));
+      }))) : null,
+      changed,
+      fold("doing", N.doing), fold("done", N.done), fold("no", N.no),
+      REC.not_found.length ? foldCard("recfold:notfound", N.not_found, REC.not_found.length, function () {
+        return el("ul", { class: "plain" }, REC.not_found.map(function (f) { return el("li", { text: f.name + (f.why ? ". " + f.why : "") }); }));
+      }) : null
+    ];
   }
   function tabHow() {
     var hits = C.search(DATA.how.entries, state.howQuery);
@@ -944,6 +1246,8 @@
       ["Earlier export for comparison", DATA.previous ? DATA.previous.export_file : "none yet"], ["Years with data", Object.keys(DATA.years).join(", ")],
       ["Amounts are shown", RULE === "whole_dollars" ? "Rounded to the nearest dollar. Point at any amount to see the cents." : "To the cent"],
       ["Goals are kept", "In this browser on this computer, and in any goals file you save"],
+      REC ? [REC.rules.names.tab, REC.review.status + " Built from bank lines through " + C.usDate(REC.through) + "."] : null,
+      REC ? ["Choices on recommendations", plural(choiceCount(), "choice", "choices") + " kept in this browser, and in any goals file you save"] : null,
       ["Numbers come from", START.where()]];
     if (!START.local) facts.push(["Last looked for newer", (!checked ? "Not yet" : (checked.toDateString() === new Date().toDateString() ? "Today" : checked.toLocaleDateString()) + " at " + clock(checked)) + ". Looks again every few minutes."]);
     var source = START.local ? null : el("div", { class: "bar", style: "margin-top:10px" },
@@ -963,7 +1267,7 @@
     })) : el("p", { class: "note", text: "No notes yet." });
     return [el("div", { class: "headline" }, el("div", { class: "hl-main" }, el("h2", { text: "Status" }), el("div", { class: "hl-row" }, el("span", { class: "delta", text: "What is loaded and whether it matches the bank" })))),
       el("div", { class: "cols even" },
-        el("div", null, card("What is loaded", null, table(null, [th(""), th("")], facts.map(function (f) { return el("tr", null, el("td", { text: f[0] }), el("td", { text: f[1] })); })), source),
+        el("div", null, card("What is loaded", null, table(null, [th(""), th("")], facts.filter(Boolean).map(function (f) { return el("tr", null, el("td", { text: f[0] }), el("td", { text: f[1] })); })), source),
           card("Notes for Claude", "Notes stay in this browser. A goals file holds them too, so save one and attach it in the Finance Hub thread for Claude to read them.", notes,
             el("div", { class: "bar", style: "margin-top:8px" },
               el("button", { type: "button", onclick: function () {
@@ -1003,6 +1307,7 @@
     var undo = state.undo ? el("div", { class: "undo" }, el("span", { text: state.undo.label + "." }), el("button", { type: "button", onclick: function () {
       if (state.undo.goals !== undefined) store.goals = JSON.parse(state.undo.goals);
       if (state.undo.notes !== undefined) store.notes = JSON.parse(state.undo.notes);
+      if (state.undo.choices !== undefined) { choices = JSON.parse(state.undo.choices); saveChoices(); }
       saveStore(); state.undo = null; state.said = "Undone."; render();
     } }, "Undo"), el("button", { type: "button", onclick: function () { state.undo = null; render(); } }, "Dismiss")) : null;
     var trouble = saveProblem || store.note;

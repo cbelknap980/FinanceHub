@@ -365,7 +365,344 @@
     return { exact: cents === walk.end, roundsClean: shown === wholeDollars(walk.end), gap: walk.end - cents };
   }
 
-  var api = { walkLines: walkLines, wholeDollars: wholeDollars, walkSums: walkSums, money: money, parseMoney: parseMoney, yearFraction: yearFraction, pace: pace, checkGoal: checkGoal, readStore: readStore, goalFor: goalFor, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, cumulative: cumulative, sortBy: sortBy, flip: flip, paceLine: paceLine, change: change, axisLabels: axisLabels, notReturned: notReturned, mergeStore: mergeStore, roundCents: roundCents, sourceProblem: sourceProblem, dataProblem: dataProblem, bankSummary: bankSummary,
+
+  // ---------------------------------------------------------------- recommendations
+  /** Dollars a year an item stands for: a monthly amount counts as 12 months. */
+  function recYearly(item) { return (item.amount || 0) * (item.kind === "month" ? 12 : 1); }
+  /** True when an amount moved by more than both "changed a lot" floors. */
+  function recChanged(thenYearly, nowYearly, floors) {
+    var d = Math.abs((nowYearly || 0) - (thenYearly || 0));
+    return d >= floors.changed_year && d >= floors.changed_pct * Math.max(Math.abs(thenYearly || 0), 1);
+  }
+  /**
+   * Where an item stands given the choice saved for it. A choice holds {state, on, amount, kind, event}.
+   * A new event (the room empties again, a new late fee) reopens something marked Doing it or Done and says it was handled before.
+   * Not interested hides an item until its amount passes the floors, or a new event starts that is worth the dollar floor.
+   */
+  function recState(item, choice, floors) {
+    if (!choice || !choice.state || choice.state === "open") return { state: "open", back: null, again: null };
+    var now = recYearly(item), then = (choice.amount || 0) * (choice.kind === "month" ? 12 : 1);
+    // fees are dated one by one: new means one that posted after the choice and was not given back
+    var rows = item.charges || item.posted;
+    var newEvent = rows ? rows.some(function (r) { return r[0] > (choice.event || ""); })
+      // rents: one that moved leaves the list, which is what a raise is for. Only a rent that joined it is new
+      : item.rooms && choice.rooms ? item.rooms.some(function (r) { return r[2] > rentsLike(choice.rooms, r); }) : (choice.event || "") !== (item.event || "") && (item.event || "") !== "";
+    // an item that adds up a year (late fees) carries what posted by month: only what came after the choice says if it is worth asking again
+    var since = item.posted ? item.posted.reduce(function (t, r) { return t + (r[0] > (choice.event || "") ? r[1] : 0); }, 0) : null;
+    if (newEvent && (choice.state !== "no" || (since === null ? now : since) >= floors.changed_year)) {
+      var again = { state: choice.state, on: choice.at ? choice.at.slice(0, 10) : choice.on };
+      if (since !== null && choice.state === "no") again.worth = since;
+      return { state: "open", back: null, again: again };
+    }
+    if (choice.state === "no" && now > then && recChanged(then, now, floors)) return { state: "open", back: { then: choice.amount || 0, now: item.amount || 0 }, again: null };
+    return { state: choice.state, back: null, again: null };
+  }
+  /** How many rents of the same amount at the same rental a list of [rental, amount, count] holds. */
+  function rentsLike(rooms, r) { return rooms.reduce(function (t, x) { return t + (x[0] === r[0] && x[1] === r[1] ? x[2] : 0); }, 0); }
+  /**
+   * An item made of dated charges (fees to ask back) that was handled before: only the charges dated after the ones it was marked
+   * for, or than the last ones asked for before the item was marked again. Returns the item itself when there is nothing to leave out. item.charges runs in the order of its lines and of its math.
+   */
+  function recSince(item, choice) {
+    if (!item.charges || !choice) return item;
+    var last = (choice.earlier || []).slice(-1)[0], from = (choice.state === "done" || choice.state === "no") && choice.event !== item.event ? choice.event : last && last.event;
+    if (!from) return item;
+    var left = item.charges.map(function (c, i) { return c[0] > from ? i : -1; }).filter(function (i) { return i >= 0; });
+    if (!left.length || left.length === item.charges.length) return item;
+    var v = {}, pick = function (list) { return left.map(function (i) { return list[i]; }); }, sum = 0;
+    Object.keys(item).forEach(function (k) { v[k] = item[k]; });
+    left.forEach(function (i) { sum += item.charges[i][1]; });
+    v.charges = pick(item.charges); v.items = pick(item.items); v.amount = sum; v.left = left.length;
+    v.math = pick(item.math).concat([Object.assign({}, item.math[item.math.length - 1], { v: sum })]);
+    return v;
+  }
+  /** Fill the item's wording and its ranking line again for an amount that counts only what is still open. */
+  function reword(v, open, rules, fmt) {
+    var vals = { n: String(open), s: open === 1 ? "" : "s", worth: fmt(v.amount) };
+    if (v.tpl) ["do", "why", "next"].forEach(function (k) { if (v.tpl[k]) v[k] = v.tpl[k].replace(/\{(\w+)\}/g, function (m, key) { return vals[key] === undefined ? m : vals[key]; }); });
+    if (v.score && rules.text && rules.text.rank_why) {
+      var N = rules.names, w = { amount: fmt(v.amount), kind: N.kinds[v.kind], counted: N.counted[v.label], label: N.labels[v.label] };
+      v.rank_why = rules.text.rank_why.replace(/\{(\w+)\}/g, function (m, key) { return w[key] === undefined ? m : w[key]; });
+    }
+  }
+  /** An item with a list inside (repeat charges) is worth only the parts still open or being done. */
+  function recOpenAmount(item, choices, floors) {
+    if (!item.parts || !item.parts.length) return item.amount;
+    return item.parts.reduce(function (s, p) {
+      var st = recState({ amount: p.amount, kind: "year", event: p.event }, choices[p.id], floors).state;
+      return s + (st === "open" ? p.amount : 0);
+    }, 0);
+  }
+  /**
+   * The list as the page shows it once the saved choices are laid over it: one amount, one score and one wording per item, used by
+   * the tab, by the top of Overview and by the order. An item with a list inside counts only the parts still open,
+   * says how many those are, and is no longer open once none is left. Returns {items, state}; state holds every item and part.
+   */
+  function recView(items, choices, rules, fmt) {
+    var state = {}, out = items.map(function (it) {
+      if (!it.parts || !it.parts.length) {
+        var r = recSince(it, choices[it.id]);
+        state[it.id] = recState(r, choices[it.id], rules.floors);
+        if (r === it || state[it.id].state === "no") return it;
+        r.score = it.ranked && !it.stale ? Math.round(recYearly(r) * rules.weights[it.label]) : 0;
+        reword(r, r.left, rules, fmt);
+        return r;
+      }
+      var open = 0, live = 0;
+      it.parts.forEach(function (p) {
+        var s = state[p.id] = recState({ amount: p.amount, kind: "year", event: p.event }, choices[p.id], rules.floors);
+        if (s.state === "open") { open += 1; live += p.amount; }
+      });
+      state[it.id] = { state: open ? "open" : "parts", back: null, again: null };
+      var v = {}; Object.keys(it).forEach(function (k) { v[k] = it[k]; });
+      v.amount = live; v.open_parts = open;
+      v.score = it.ranked && !it.stale ? Math.round(live * rules.weights[it.label]) : 0;
+      if (it.tpl && open !== it.parts.length) {
+        reword(v, open, rules, fmt);
+        var asks = it.parts.filter(function (p) { return p.steady === false && state[p.id].state === "open"; }).map(function (p) { return p.about; });
+        if (it.needs && it.tpl.needs) v.needs = asks.length ? it.tpl.needs.replace("{services}", asks.join(", ")) : "";
+      }
+      return v;
+    });
+    var best = {};
+    out.forEach(function (it) { best[it.slot] = Math.max(best[it.slot] || 0, it.score || 0); });
+    out = out.map(function (it, i) { return [it, i]; }).sort(function (a, b) {
+      var x = a[0], y = b[0];
+      return (best[y.slot] - best[x.slot]) || (x.slot < y.slot ? -1 : x.slot > y.slot ? 1 : 0) || ((y.heading ? 1 : 0) - (x.heading ? 1 : 0)) || ((y.score || 0) - (x.score || 0)) || (a[1] - b[1]);
+    }).map(function (r) { return r[0]; });
+    return { items: out, state: state };
+  }
+  /** The first n open, ranked items, at most one per rental or bill, never a heading, a folded or an out-of-date one. */
+  function recTop(items, states, n) {
+    var seen = {}, out = [];
+    items.slice().sort(function (a, b) { return b.score - a.score; }).forEach(function (it) {
+      if (out.length >= n || it.heading || it.under || it.stale || !it.ranked || !it.score || it.kind === "once") return;
+      if ((states[it.id] || "open") !== "open" || seen[it.slot]) return;
+      seen[it.slot] = true; out.push(it);
+    });
+    return out;
+  }
+  function addDays(iso, days) { var d = new Date(iso + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + Math.round(days)); return d.toISOString().slice(0, 10); }
+  function daysApart(a, b) { return Math.round((new Date(b + "T00:00:00Z") - new Date(a + "T00:00:00Z")) / 86400000); }
+  /** The same day k months on, or that month's last day when it has no such day. */
+  function addMonths(iso, k) {
+    var y = parseInt(iso.slice(0, 4), 10), m = parseInt(iso.slice(5, 7), 10) - 1 + k, day = parseInt(iso.slice(8, 10), 10);
+    y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;
+    var last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    return new Date(Date.UTC(y, m, Math.min(day, last))).toISOString().slice(0, 10);
+  }
+  /**
+   * The rows of a follow-up that a choice counts. A third value in a row is the account it is for: only the ones the choice was
+   * made for count.
+   */
+  function scoped(f, m) {
+    return (f.series || []).filter(function (r) { return !m.accounts || !m.accounts.length || !r[2] || m.accounts.indexOf(r[2]) >= 0; });
+  }
+  function seriesBefore(follow, on) {
+    var month = on.slice(0, 7);
+    return ((follow && follow.series) || []).filter(function (r) { return r[0] <= (r[0].length === 7 ? month : on); });
+  }
+  /**
+   * What an item stood at when it was marked: saved with the choice, so the line that says what it really saved still has its
+   * starting point after the lines from back then have left the data. {d, v} or null.
+   */
+  function recBase(follow, on, accounts) {
+    var f = follow || {}, b = seriesBefore({ series: scoped(f, { accounts: accounts }) }, on);
+    if (!b.length || f.type === "spend" || f.type === "refund" || f.type === "none") return null;
+    if (f.type === "raise") return { d: b[b.length - 1][0], v: 0 };      // the rents themselves are saved with the choice
+    if (f.type === "fees") return { d: b[b.length - 1][0], v: roundCents(b.reduce(function (t, r) { return t + r[1]; }, 0) / b.length) };
+    return { d: b[b.length - 1][0], v: b[b.length - 1][1] };
+  }
+  /** The date the bank has confirmed the lines behind a follow-up to: the slowest of the accounts a choice was made for, where it names them. */
+  function recReach(follow, accounts) {
+    var f = follow || {}, dates = (accounts || []).map(function (a) { return (f.reach || {})[a]; }).filter(Boolean).sort();
+    return dates[0] || f.through;
+  }
+  /** The accounts an item stands on, kept with a choice on fees to ask back: a later fee on another card does not change what was asked. */
+  function recAccounts(item) {
+    var out = (item.scope || []).slice();
+    if (item.charges) (item.items || []).forEach(function (l) { if (l.a && out.indexOf(l.a) < 0) out.push(l.a); });
+    return out.sort();
+  }
+  /**
+   * The choices an item was marked Done with before it was marked again, oldest first, each counted through the day of the next one.
+   * Without them the line that says what an earlier Done really saved would go away when the item comes back.
+   */
+  function recEarlier(old, reopened, on) {
+    var list = ((old || {}).earlier || []).slice();
+    if (old && old.state === "done" && reopened) {
+      var was = {}; Object.keys(old).forEach(function (k) { if (k !== "earlier") was[k] = old[k]; });
+      was.until = on; list.push(was);
+    }
+    return list.slice(-6);
+  }
+  /**
+   * What a raise brought in. Quicken names no room, so a month at a rental counts only when the lines leave no doubt: as many rents
+   * posted as in the month it was marked, every other room still pays the same and none of them the same rent as one of these, and each new amount is near an old one and also
+   * posted in the month before or after, in a month that passes the same test. The difference in rent is then the rents the item was
+   * about. A rental that did not have a rent for every room in the month it was marked gives nothing to measure against and is not
+   * counted at all. Any other month is left out: a room that fills or empties, a rent that is late or in parts, another room that changed.
+   * Returns {n: months since, gain, moved: did a rent change, out: [{where, months, then, now, short}] for what was left out}.
+   */
+  function raised(f, rooms, marked, from, until) {
+    var props = {}, months = {}, lines = {}, out = { n: 0, gain: 0, moved: false, counted: 0, out: [] };
+    rooms.forEach(function (r) { props[r[0]] = 1; });
+    f.series.forEach(function (r) {
+      if (!props[r[2]]) return;
+      if (r[1] === 0) months[r[0]] = (months[r[0]] || 0) + 1;            // the row of 0 that opens each month
+      else (lines[r[0] + "|" + r[2]] = lines[r[0] + "|" + r[2]] || []).push(r[1]);
+    });
+    var names = Object.keys(props).sort(), list = Object.keys(months).filter(function (m) { return m > from && (!until || m <= until) && months[m] === names.length; }).sort();
+    function up(a, b) { return a - b; }
+    function count(l, v) { return l.filter(function (x) { return x === v; }).length; }
+    function at(m, p) { return (lines[m + "|" + p] || []).slice().sort(up); }
+    out.n = list.length;
+    names.forEach(function (p) {
+      var base = at(marked, p), mine = [], others = base.slice(), whole = true;
+      rooms.forEach(function (r) { if (r[0] === p) for (var i = 0; i < r[2]; i += 1) mine.push(r[1]); });
+      mine.sort(up).forEach(function (v) { var i = others.indexOf(v); if (i >= 0) others.splice(i, 1); else whole = false; });
+      if (f.rooms && f.rooms[p] && base.length !== f.rooms[p]) whole = false;
+      var twin = others.some(function (v) { return mine.indexOf(v) >= 0; });      // another room at the same rent: no telling which one changed
+      // the rents of the item in that month, or null when the lines leave a doubt
+      var seen = list.map(function (m) {
+        var left = at(m, p), fits = whole && left.length === base.length;
+        others.forEach(function (v) { var i = left.indexOf(v); if (i >= 0) left.splice(i, 1); else fits = false; });
+        return fits && left.every(function (v, i) { return Math.min(v, mine[i]) >= (f.near || 0) * Math.max(v, mine[i]); }) ? left : null;
+      });
+      var skipped = 0;
+      seen.forEach(function (now, i) {
+        var twice = now && now.every(function (v) {
+          if (count(now, v) <= count(mine, v)) return true;
+          return !twin && [seen[i - 1], seen[i + 1]].some(function (x) { return x && count(x, v) >= count(now, v); });
+        });
+        if (!twice) { skipped += 1; return; }
+        out.counted += 1;
+        now.forEach(function (v, k) { out.gain += v - mine[k]; if (v !== mine[k]) out.moved = true; });
+      });
+      if (skipped) out.out.push({ where: p, months: skipped, then: base, now: at(list[list.length - 1], p), short: !whole });
+    });
+    return out;
+  }
+  /** No charge since: still to come, or past the day it was expected on. */
+  function waiting(due, through) {
+    return due < through ? { key: "charge_late", vals: { date: due, through: through } } : { key: "charge_wait", vals: { date: due } };
+  }
+  /**
+   * What the lines show since an item was marked Done. Returns {key, vals}: key names a sentence in the rules, vals fills it.
+   * on is the date the bank lines reached when it was marked. The series speaks only up to follow.through, the date the bank has
+   * confirmed that account to (through is used when the series carries none). base is recBase saved at the time. Amounts stay in cents.
+   * mark is the choice itself: a refund counts on the accounts it was made for and not when it gave back a later charge, and nothing
+   * counts after mark.until, the date the item was marked again.
+   */
+  function recFollow(follow, on, through, base, mark) {
+    var f = follow || { type: "none" }, month = on.slice(0, 7), grace = f.grace || 0, m = mark || {};
+    if (f.type === "raise") {
+      if (!m.rooms || !m.rooms.length) return { key: "none", vals: {} };
+      var R = raised(f, m.rooms, base ? base.d : month, month, m.until ? m.until.slice(0, 7) : "");
+      if (!R.n) return { key: "month_wait", vals: {} };
+      var rv = { n: R.n, out: R.out };
+      if (R.moved) return { key: "raise", vals: Object.assign({ total: Math.abs(R.gain), dir: R.gain >= 0 ? "up" : "down" }, rv) };
+      return { key: R.counted ? "raise_none" : "raise_lost", vals: rv };
+    }
+    var s = scoped(f, m).filter(function (r) {
+      if (m.until && r[0] > (r[0].length === 7 ? m.until.slice(0, 7) : m.until)) return false;
+      return f.type !== "refund" || !(m.event && r[3] && r[3] > m.event);
+    });
+    through = recReach(f, m.accounts) || through;
+    if (m.until && m.until < through) through = m.until;
+    function total(rows) { return rows.reduce(function (t, r) { return t + r[1]; }, 0); }
+    var a = s.filter(function (r) { return r[0] > (r[0].length === 7 ? month : on); }), b = seriesBefore({ series: s }, on);
+    var last = b.length ? b[b.length - 1] : base && typeof base.v === "number" ? [base.d, base.v] : null;
+    if (f.type === "charge") {
+      if (!last) return { key: "none", vals: {} };
+      if (!a.length) {
+        var due = addDays(s.length ? s[s.length - 1][0] : last[0], f.gap || 30);
+        return daysApart(due, through) > (f.gap || 30) + grace ? { key: "charge_stopped", vals: {} } : waiting(due, through);
+      }
+      var now = a[a.length - 1][1], saved = a.reduce(function (t, r) { return t + (last[1] - r[1]); }, 0);
+      if (now === last[1] && saved === 0) return { key: "charge_same", vals: { now: now } };
+      // one price since: say it once. More than one, as when the first bill after a call is still at the old price: say how many at each.
+      var at = [];
+      a.forEach(function (r) { var g = at.filter(function (x) { return x[1] === r[1]; })[0]; if (g) g[0] += 1; else at.push([1, r[1]]); });
+      if (at.length === 1) return { key: "charge", vals: { then: last[1], now: now, diff: Math.abs(last[1] - now), dir: last[1] >= now ? "saved" : "more", n: a.length, total: Math.abs(saved) } };
+      var prices = at.map(function (x) { return x[1]; }), vals = { then: last[1], now: now, n: a.length, total: Math.abs(saved), dir: saved >= 0 ? "saved" : "more" };
+      if (at.length <= 3) { vals.list = at; return { key: "charge_mixed", vals: vals }; }
+      vals.low = Math.min.apply(null, prices); vals.high = Math.max.apply(null, prices);
+      return { key: "charge_range", vals: vals };
+    }
+    if (f.type === "month") {
+      if (!last || !a.length) return { key: "month_wait", vals: {} };
+      var sum = total(a), diff = sum - a.length * last[1];
+      return { key: "month", vals: { label: f.label || "It", then: last[1], total: sum, n: a.length, diff: Math.abs(diff), dir: diff >= 0 ? "up" : "down" } };
+    }
+    if (f.type === "fees") {
+      if (a.length < (f.after || 3)) return { key: "fees_wait", vals: {} };
+      return { key: "fees", vals: { total: total(a), n: a.length, then: b.length ? roundCents(total(b) / b.length) : base && typeof base.v === "number" ? base.v : 0 } };
+    }
+    if (f.type === "refund") { return a.length ? { key: "refund", vals: { total: total(a) } } : { key: "refund_none", vals: {} }; }
+    if (f.type === "missed") {
+      if (!last) return { key: "none", vals: {} };
+      // A charge is due on the same day each month. It counts as missed only once the bank lines reach past that day plus the grace.
+      var due = 0;
+      while (addDays(addMonths(last[0], due + 1), grace) <= through) due += 1;
+      var missed = Math.max(0, due - a.length);
+      if (missed) return { key: "missed", vals: { n: missed, total: missed * last[1] } };
+      // it goes on at a lower price, or one of the parts it was billed in stopped: what it cost when it was marked is the measure
+      var was = base && typeof base.v === "number" ? base.v : last[1], less = a.reduce(function (t, r) { return t + was - r[1]; }, 0);
+      if (a.length && less > 0 && a[a.length - 1][1] < was * (1 - (f.level || 0))) return { key: "missed_less", vals: { then: was, now: a[a.length - 1][1], n: a.length, total: less } };
+      if (a.length) return { key: "missed_none", vals: { n: a.length } };
+      return waiting(addMonths(last[0], 1), through);
+    }
+    if (f.type === "spend") {
+      var by = {}; s.forEach(function (r) { by[r[0]] = r[1]; });
+      var prior = a.map(function (r) { return by[(parseInt(r[0].slice(0, 4), 10) - 1) + r[0].slice(4)]; });
+      if (!a.length || prior.some(function (v) { return v === undefined; })) return { key: "spend_wait", vals: {} };
+      return { key: "spend", vals: { total: total(a), n: a.length, then: prior.reduce(function (t, v) { return t + v; }, 0) } };
+    }
+    return { key: "none", vals: { why: f.why || "" } };
+  }
+  /**
+   * Saved choices: a store of its own, so a window still open on an older version cannot wipe it.
+   * A choice taken back is kept as state "open" with its time, so an older goals file cannot bring it back.
+   */
+  function readChoices(text) {
+    var out = {};
+    try {
+      var raw = JSON.parse(text || "{}"), c = raw && raw.choices;
+      var read = function (v, later) {
+        if (v && (later ? v.state === "done" && /^\d{4}-\d\d-\d\d$/.test(v.until || "") : v.state === "doing" || v.state === "done" || v.state === "no" || v.state === "open") && /^\d{4}-\d\d-\d\d$/.test(v.on || "")) {
+          var got = { state: v.state, on: v.on, amount: typeof v.amount === "number" ? v.amount : null, kind: v.kind || "year", event: String(v.event || ""), at: /^\d{4}-\d\d-\d\d/.test(v.at || "") ? String(v.at) : v.on };
+          if (v.base && typeof v.base.v === "number" && /^\d{4}-\d\d(-\d\d)?$/.test(v.base.d || "")) got.base = { d: v.base.d, v: v.base.v };
+          if (/^\d{4}-\d\d-\d\d$/.test(v.from || "")) got.from = v.from;
+          if (Array.isArray(v.accounts)) got.accounts = v.accounts.filter(function (a) { return typeof a === "string"; });
+          var rent = function (r) { return Array.isArray(r) && typeof r[0] === "string" && typeof r[1] === "number" && typeof r[2] === "number" && r[2] > 0; };
+          if (Array.isArray(v.rooms) && v.rooms.length && v.rooms.every(rent)) got.rooms = v.rooms.map(function (r) { return r.slice(0, 3); });
+          if (later) got.until = v.until;
+          else if (Array.isArray(v.earlier)) { got.earlier = v.earlier.map(function (e) { return read(e, true); }).filter(Boolean).slice(-6); if (!got.earlier.length) delete got.earlier; }
+          return got;
+        }
+        return null;
+      };
+      Object.keys(c || {}).forEach(function (id) { var got = read(c[id]); if (got) out[id] = got; });
+    } catch (e) { return {}; }
+    return out;
+  }
+  /** Two sets of choices into one: for the same item the one set later wins. */
+  function mergeChoices(mine, theirs) {
+    var out = {};
+    Object.keys(mine).forEach(function (k) { out[k] = mine[k]; });
+    Object.keys(theirs).forEach(function (k) { if (!out[k] || (theirs[k].at || "") > (out[k].at || "")) out[k] = theirs[k]; });
+    return out;
+  }
+  /** Choices made on an item whose id changed (a service renamed in the settings file) move to the new id. */
+  function moveChoices(choices, renamed) {
+    var out = {};
+    Object.keys(choices).forEach(function (k) { out[k] = choices[k]; });
+    Object.keys(renamed || {}).forEach(function (old) { if (out[old] && !out[renamed[old]]) { out[renamed[old]] = out[old]; delete out[old]; } });
+    return out;
+  }
+
+  var api = { recYearly: recYearly, recChanged: recChanged, recState: recState, recSince: recSince, recOpenAmount: recOpenAmount, recView: recView, recTop: recTop, recBase: recBase, recFollow: recFollow, recReach: recReach, recAccounts: recAccounts, recEarlier: recEarlier, readChoices: readChoices, mergeChoices: mergeChoices, moveChoices: moveChoices, walkLines: walkLines, wholeDollars: wholeDollars, walkSums: walkSums, money: money, parseMoney: parseMoney, yearFraction: yearFraction, pace: pace, checkGoal: checkGoal, readStore: readStore, goalFor: goalFor, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, cumulative: cumulative, sortBy: sortBy, flip: flip, paceLine: paceLine, change: change, axisLabels: axisLabels, notReturned: notReturned, mergeStore: mergeStore, roundCents: roundCents, sourceProblem: sourceProblem, dataProblem: dataProblem, bankSummary: bankSummary,
     groupLines: groupLines, sumLines: sumLines, ageDays: ageDays, search: search, usDate: usDate, percent: percent, STORE_SCHEMA: STORE_SCHEMA };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.HubCore = api;

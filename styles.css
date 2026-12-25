@@ -293,3 +293,55 @@ table.walk tr.walk-end .sign { font-size: 15px; }
 ul.walk-notes { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid var(--soft); color: var(--muted); font-size: 12.5px; }
 ul.walk-notes li + li { margin-top: 3px; }
 .hl-side ul.walk-notes { border-top: 0; padding-top: 0; margin-top: 4px; }
+
+/* ---------------------------------------------------------------- recommendations */
+.rec { border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; background: var(--panel); position: relative; }
+.rec-main { display: flex; gap: 14px; align-items: flex-start; padding: 12px 14px 10px; cursor: pointer; border-radius: 8px; }
+.rec-main:hover { background: var(--hover); }
+.rec-rank { flex: 0 0 26px; height: 26px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-weight: 600; display: flex; align-items: center; justify-content: center; font-size: 13px; }
+.rec-rank.none { background: none; }
+.rec-text { flex: 1; min-width: 0; }
+.rec-text h4 { margin: 0 0 3px; font-size: 15px; font-weight: 600; }
+.rec-text p { margin: 0 0 3px; max-width: 760px; }
+.rec-text .note { margin-top: 4px; }
+.rec-next { color: var(--ink); }
+.rec-follow { color: var(--good); font-weight: 600; }
+.rec-side { flex: 0 0 190px; text-align: right; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.rec-amount { display: flex; flex-direction: column; align-items: flex-end; }
+.rec-figure { font-size: 22px; font-weight: 600; letter-spacing: -0.3px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.rec-kind { color: var(--muted); font-size: 12px; }
+.rec-pills { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.rec-foot { position: absolute; right: 14px; bottom: 10px; }
+.rec.has-foot > .rec-main > .rec-side { padding-bottom: 34px; }
+.rec-heading.has-foot > .rec-foot, .rec-quiet > .rec-foot { position: static; padding: 0 14px 10px 54px; }
+.rec-quiet.has-foot > .rec-main > .rec-side { padding-bottom: 0; }
+.rec-buttons { display: inline-flex; gap: 6px; }
+.rec-buttons button { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 3px 10px; font-size: 12.5px; white-space: nowrap; }
+.rec-buttons button:hover { border-color: var(--accent); color: var(--accent); }
+.rec table.tight { margin: 0 14px 8px 54px; width: calc(100% - 68px); }
+.rec tr.quiet td { color: var(--quiet); }
+.rec-heading { background: var(--soft); border-color: var(--line); }
+.rec-heading > .rec-main .rec-figure { font-size: 18px; color: var(--muted); }
+.rec-kids { padding: 0 12px 12px 12px; }
+.rec-heading > .rec-main { padding-left: 16px; }
+.rec-kids > .note { padding-left: 14px; }
+.rec-quiet .rec-figure { color: var(--muted); }
+.rec-sub { margin: 18px 0 0; font-size: 13px; color: var(--muted); font-weight: 600; }
+.top3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.top3-item { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 6px 10px; text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 8px; padding: 12px 14px; align-items: start; }
+.top3-item:hover { border-color: var(--accent); background: var(--hover); }
+.top3-text { font-weight: 600; }
+.top3-amount { grid-column: 2; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.top3-amount small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.top3-item .pill { grid-column: 2; justify-self: start; }
+button.fold { border: 0; background: none; font-weight: 600; font-size: 14px; padding: 0; display: flex; gap: 8px; align-items: center; }
+button.fold:hover { color: var(--accent); }
+ul.changes li { align-items: baseline; }
+.drill h4 { margin: 16px 0 4px; font-size: 13px; color: var(--muted); }
+
+.rec-switch { margin-bottom: 12px; }
+table.outline tr.click:not(.child) > td { font-weight: 600; }
+table.outline tr.quiet td { color: var(--muted); }
+button.linkish { border: 0; background: none; padding: 0 0 0 8px; color: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: underline; }
+.more-bar { margin: 12px 0 0; }
+table.outline th:nth-child(4), table.outline td:nth-child(4) { padding-left: 28px; }
