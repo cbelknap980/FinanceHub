@@ -345,3 +345,48 @@ table.outline tr.quiet td { color: var(--muted); }
 button.linkish { border: 0; background: none; padding: 0 0 0 8px; color: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: underline; }
 .more-bar { margin: 12px 0 0; }
 table.outline th:nth-child(4), table.outline td:nth-child(4) { padding-left: 28px; }
+
+/* ---------------------------------------------------------------- 1.6.0: a number first, words on a click */
+.hero-side { color: var(--muted); font-size: 18px; }
+h2.sec { font-size: 15px; margin: 4px 0 10px; }
+.foldbox { border-top: 1px solid var(--soft); margin-top: 10px; padding-top: 9px; }
+.foldbox button.fold { font-weight: 500; font-size: 13px; color: var(--muted); gap: 2px; text-align: left; }
+.foldbox button.fold:hover { color: var(--accent); }
+.foldbody { padding: 4px 0 2px 20px; }
+.foldbody > p { margin: 6px 0; color: var(--muted); font-size: 13px; max-width: 760px; }
+.foldbody .card { border: 0; box-shadow: none; padding: 4px 0; margin: 0; }
+.tiles.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.tiles.four .tile-label, .tiles.three .tile-label { min-height: 0; }
+.insights { margin-top: 16px; align-items: start; }
+.insights .card { margin: 0; }
+.insight-big { font-size: 24px; font-weight: 600; letter-spacing: -0.4px; margin: 2px 0 6px; }
+tr.fixedrow > td:first-child { font-weight: 600; }
+table.statement td, table.statement th { padding-top: 8px; padding-bottom: 8px; }
+table.worth .pill, table.payees .pill, table.bills .pill, table.buys .pill { margin-left: 8px; }
+table.worth tr.notin td:first-child { color: var(--muted); }
+table.payees td:nth-child(2) { color: var(--muted); }
+.split { display: flex; gap: 4px; margin-bottom: 16px; }
+.split .part { min-width: 0; padding: 12px 14px; color: #fff; background: var(--sum); border-radius: 4px; cursor: pointer; display: flex; flex-direction: column; }
+.split .part:first-child { border-radius: 10px 4px 4px 10px; } .split .part:last-child { border-radius: 4px 10px 10px 4px; }
+.split .part b { font-size: 22px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.split .part span { font-size: 12.5px; }
+.split .part.every { background: #1b5fb4; } .split .part.one { background: #b8470f; } .split .part.subs { background: #56606e; } .split .part.back { background: #fff; color: var(--good); border: 1px solid var(--line); }
+.split .part:hover { filter: brightness(1.08); }
+input.buy, select.buy { padding: 3px 7px; border: 1px solid var(--line); border-radius: 5px; background: #fff; font-size: 13px; }
+input.buy.what { width: 100%; min-width: 110px; } input.buy.for { width: 100px; } input.goal.buy { width: 84px; } td.num select.buy { max-width: 150px; }
+table.plan input.goal { width: 100px; }
+.rec { margin-top: 0; border: 0; border-top: 1px solid var(--soft); border-radius: 0; }
+.rec:first-child { border-top: 0; }
+.rec-main { padding: 11px 6px; align-items: center; gap: 4px; border-radius: 6px; }
+.rec-main h4 { flex: 1; margin: 0; font-size: 14.5px; font-weight: 500; }
+.rec.opened > .rec-main h4 { font-weight: 600; }
+.rec-main .rec-amount { flex-direction: row; align-items: baseline; gap: 6px; }
+.rec-main .rec-figure { font-size: 17px; }
+.rec-detail { padding: 0 6px 14px 28px; }
+.rec-detail p { margin: 0 0 6px; max-width: 820px; }
+.rec-detail .rec-foot { position: static; padding: 6px 0 0; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.rec-detail table.tight { margin: 4px 0 8px; width: 100%; max-width: 900px; }
+@media (max-width: 1500px) { .tiles.four .tile-label { min-height: 0; } .hero-side { font-size: 16px; } input.buy.for { width: 84px; } }
+.card > .foldbox:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+.fixlist + .card { margin-top: 14px; }
+table.buys td { vertical-align: middle; }

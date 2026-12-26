@@ -201,6 +201,35 @@
     holder.replaceChildren(root);
   }
 
+  /**
+   * From one number to another, step by step. steps: [{label, v}] moves by v, [{label, to, text}] is a level reached. Whole cents.
+   */
+  function steps(o) {
+    var node = h("div", "chart"), holder = h("div", "chart-plot");
+    node.appendChild(holder);
+    node.draw = function () {
+      var W = holder.clientWidth, H = o.height || 230, n = o.steps.length, run = 0, lo = 0, hi = 0;
+      if (W <= 0) return;
+      var bars = o.steps.map(function (st) {
+        var level = st.to !== undefined, from = level ? 0 : run, to = level ? st.to : run + st.v;
+        run = to; lo = Math.min(lo, from, to); hi = Math.max(hi, from, to);
+        return { l: st.label, from: from, to: to, level: level, text: st.text || o.fmt(level ? st.to : st.v) };
+      });
+      var top = 22, bottom = 26, ph = H - top - bottom, span = (hi - lo) || 1, band = W / n, bw = Math.min(96, band * 0.72), y = function (v) { return top + ph * (hi - v) / span; };
+      var root = s("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": o.title + ": " + bars.map(function (b) { return b.l + " " + b.text; }).join(", "), class: "chart-svg" });
+      root.appendChild(s("line", { x1: 0, x2: W, y1: y(0), y2: y(0), stroke: AXIS, "stroke-width": 1, "shape-rendering": "crispEdges" }));
+      bars.forEach(function (b, i) {
+        var x = band * i + (band - bw) / 2, a = Math.min(y(b.from), y(b.to)), z = Math.max(y(b.from), y(b.to));
+        root.appendChild(s("rect", { x: x, y: a, width: bw, height: Math.max(2, z - a), rx: 3, fill: b.level ? MUTED : b.to >= b.from ? COLORS.blue : COLORS.orange }));
+        if (i < n - 1) root.appendChild(s("line", { x1: x + bw, x2: x + band, y1: y(b.to), y2: y(b.to), stroke: AXIS, "stroke-width": 1, "stroke-dasharray": "3 3" }));
+        root.appendChild(s("text", { x: x + bw / 2, y: Math.max(12, a - 6), "text-anchor": "middle", class: "datalabel" }, b.text));
+        root.appendChild(s("text", { x: x + bw / 2, y: H - 7, "text-anchor": "middle", class: "tick" }, b.l));
+      });
+      holder.replaceChildren(root);
+    };
+    return node;
+  }
+
   /** Twelve small bars for a tile: the shape of the year at a glance. The newest month is blue when it is a plus and orange when it is a minus. */
   function spark(values, upto, label) {
     var W = 120, H = 30, n = values.length, band = W / n, bw = Math.max(3, band - 3), lo = 0, hi = 0, i;
@@ -224,5 +253,5 @@
   var waiting = null;
   window.addEventListener("resize", function () { clearTimeout(waiting); waiting = setTimeout(function () { hideTip(); drawAll(); }, 80); });
 
-  window.HubCharts = { chart: chart, spark: spark, drawAll: drawAll, hideTip: hideTip, colors: COLORS };
+  window.HubCharts = { chart: chart, steps: steps, spark: spark, drawAll: drawAll, hideTip: hideTip, colors: COLORS };
 })();

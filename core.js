@@ -702,7 +702,42 @@
     return out;
   }
 
-  var api = { recYearly: recYearly, recChanged: recChanged, recState: recState, recSince: recSince, recOpenAmount: recOpenAmount, recView: recView, recTop: recTop, recBase: recBase, recFollow: recFollow, recReach: recReach, recAccounts: recAccounts, recEarlier: recEarlier, readChoices: readChoices, mergeChoices: mergeChoices, moveChoices: moveChoices, walkLines: walkLines, wholeDollars: wholeDollars, walkSums: walkSums, money: money, parseMoney: parseMoney, yearFraction: yearFraction, pace: pace, checkGoal: checkGoal, readStore: readStore, goalFor: goalFor, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, cumulative: cumulative, sortBy: sortBy, flip: flip, paceLine: paceLine, change: change, axisLabels: axisLabels, notReturned: notReturned, mergeStore: mergeStore, roundCents: roundCents, sourceProblem: sourceProblem, dataProblem: dataProblem, bankSummary: bankSummary,
+  // ---------------------------------------------------------------- big purchases and the plan for a year
+  /** Big purchases as saved in the browser or in a goals file. {schema, items: [{id, what, for, when, year, estimate, paid, at, gone}]}. Never throws; what cannot be read is left out. */
+  function readPurchases(text, maxAbsCents) {
+    var out = [], raw;
+    try { raw = JSON.parse(text || "{}"); } catch (e) { return out; }
+    var list = raw && (raw.purchases || raw.items);
+    if (!Array.isArray(list)) return out;
+    list.forEach(function (p) {
+      if (!p || typeof p.id !== "string" || !p.id || !/^\d{4}$/.test(p.year || "") || out.some(function (q) { return q.id === p.id; })) return;
+      var est = typeof p.estimate === "number" && Number.isFinite(p.estimate) && !(maxAbsCents && Math.abs(p.estimate) > maxAbsCents) ? Math.abs(roundCents(p.estimate)) : 0, d = p.paid;
+      out.push({ id: p.id, year: p.year, what: String(p.what || "").slice(0, 80), "for": String(p["for"] || "").slice(0, 80), when: /^(0[1-9]|1[0-2])$/.test(p.when || "") ? p.when : "", estimate: est,
+        paid: d && /^\d{4}-\d\d-\d\d$/.test(d.d || "") && typeof d.v === "number" ? { d: d.d, p: String(d.p || ""), v: d.v, a: String(d.a || "") } : null, at: String(p.at || ""), gone: p.gone === true });
+    });
+    return out;
+  }
+  /** Two lists into one: for the same purchase the one changed later wins, a removed one included. */
+  function mergePurchases(mine, theirs) {
+    var out = mine.slice();
+    theirs.forEach(function (t) {
+      var i = out.findIndex(function (m) { return m.id === t.id; });
+      if (i === -1) out.push(t); else if (t.at > out[i].at) out[i] = t;
+    });
+    return out;
+  }
+  /** The bank line a purchase was linked to, found again by its date, payee, amount and account, or null. */
+  function findPaid(lines, paid) {
+    if (!paid) return null;
+    return lines.filter(function (t) { return t.d === paid.d && t.v === paid.v && t.a === paid.a && (t.p || "") === paid.p; })[0] || null;
+  }
+  /** What the plan says will be saved: its lines added up, less the big purchases. lines: whole cents, spending as a minus. */
+  function planSums(lines, purchases) {
+    var all = lines.reduce(function (s, v) { return s + (v || 0); }, 0), big = purchases.reduce(function (s, p) { return s + (p.gone ? 0 : p.estimate); }, 0);
+    return { lines: all, big: big, planned: all - big };
+  }
+
+  var api = { readPurchases: readPurchases, mergePurchases: mergePurchases, findPaid: findPaid, planSums: planSums, recYearly: recYearly, recChanged: recChanged, recState: recState, recSince: recSince, recOpenAmount: recOpenAmount, recView: recView, recTop: recTop, recBase: recBase, recFollow: recFollow, recReach: recReach, recAccounts: recAccounts, recEarlier: recEarlier, readChoices: readChoices, mergeChoices: mergeChoices, moveChoices: moveChoices, walkLines: walkLines, wholeDollars: wholeDollars, walkSums: walkSums, money: money, parseMoney: parseMoney, yearFraction: yearFraction, pace: pace, checkGoal: checkGoal, readStore: readStore, goalFor: goalFor, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, cumulative: cumulative, sortBy: sortBy, flip: flip, paceLine: paceLine, change: change, axisLabels: axisLabels, notReturned: notReturned, mergeStore: mergeStore, roundCents: roundCents, sourceProblem: sourceProblem, dataProblem: dataProblem, bankSummary: bankSummary,
     groupLines: groupLines, sumLines: sumLines, ageDays: ageDays, search: search, usDate: usDate, percent: percent, STORE_SCHEMA: STORE_SCHEMA };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.HubCore = api;
