@@ -215,15 +215,17 @@
         run = to; lo = Math.min(lo, from, to); hi = Math.max(hi, from, to);
         return { l: st.label, from: from, to: to, level: level, text: st.text || o.fmt(level ? st.to : st.v) };
       });
-      var top = 22, bottom = 26, ph = H - top - bottom, span = (hi - lo) || 1, band = W / n, bw = Math.min(96, band * 0.72), y = function (v) { return top + ph * (hi - v) / span; };
+      var band = W / n, top = 22, bottom = band < 72 ? 36 : 26, ph = H - top - bottom, span = (hi - lo) || 1, bw = Math.min(96, band * 0.72), y = function (v) { return top + ph * (hi - v) / span; };
       var root = s("svg", { width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": o.title + ": " + bars.map(function (b) { return b.l + " " + b.text; }).join(", "), class: "chart-svg" });
       root.appendChild(s("line", { x1: 0, x2: W, y1: y(0), y2: y(0), stroke: AXIS, "stroke-width": 1, "shape-rendering": "crispEdges" }));
+      var tight = band < 72;                                                       // two short lines under a bar, so the names never run together
       bars.forEach(function (b, i) {
         var x = band * i + (band - bw) / 2, a = Math.min(y(b.from), y(b.to)), z = Math.max(y(b.from), y(b.to));
         root.appendChild(s("rect", { x: x, y: a, width: bw, height: Math.max(2, z - a), rx: 3, fill: b.level ? MUTED : b.to >= b.from ? COLORS.blue : COLORS.orange }));
         if (i < n - 1) root.appendChild(s("line", { x1: x + bw, x2: x + band, y1: y(b.to), y2: y(b.to), stroke: AXIS, "stroke-width": 1, "stroke-dasharray": "3 3" }));
-        root.appendChild(s("text", { x: x + bw / 2, y: Math.max(12, a - 6), "text-anchor": "middle", class: "datalabel" }, b.text));
-        root.appendChild(s("text", { x: x + bw / 2, y: H - 7, "text-anchor": "middle", class: "tick" }, b.l));
+        root.appendChild(s("text", { x: x + bw / 2, y: Math.max(12, a - 6), "text-anchor": "middle", class: "datalabel" }, tight ? b.text.replace(/^about /, "") : b.text));
+        var cut = tight ? b.l.lastIndexOf(" ") : -1, words = cut > 0 ? [b.l.slice(0, cut), b.l.slice(cut + 1)] : [b.l];
+        words.forEach(function (w, k) { root.appendChild(s("text", { x: x + bw / 2, y: H - 7 - (words.length === 1 && tight ? 12 : (words.length - 1 - k) * 12), "text-anchor": "middle", class: "tick" }, w)); });
       });
       holder.replaceChildren(root);
     };
@@ -248,10 +250,36 @@
     return root;
   }
 
+  /**
+   * A ring that shows how one total splits. slices: [{name, v, color, open}] in whole cents, all plus. o.big and o.small go in the middle.
+   * The amounts also stand in the list beside it, so nothing is told by color alone.
+   */
+  function ring(o) {
+    var node = h("div", "chart ring"), size = o.size || 220, r = size / 2, inner = r * 0.64, mid = (r + inner) / 2;
+    var root = s("svg", { width: size, height: size, viewBox: "0 0 " + size + " " + size, role: "img", class: "chart-svg", "aria-label": o.title + ": " + o.slices.map(function (x) { return x.name + " " + o.fmt(x.v); }).join(", ") });
+    var parts = C.shares(o.slices.map(function (x) { return x.v; }));
+    function at(turn, rad) { var a = turn * 2 * Math.PI - Math.PI / 2; return (r + rad * Math.cos(a)).toFixed(2) + "," + (r + rad * Math.sin(a)).toFixed(2); }
+    parts.forEach(function (p, i) {
+      if (!p.share) return;
+      var sl = o.slices[i], R0 = r - 1, big = p.share > 0.5 ? 1 : 0, full = p.share > 0.9999;
+      var shape = full ? s("circle", { cx: r, cy: r, r: mid, fill: "none", stroke: sl.color, "stroke-width": r - inner - 1 })
+        : s("path", { d: "M" + at(p.from, R0) + "A" + R0 + "," + R0 + " 0 " + big + " 1 " + at(p.to, R0) + "L" + at(p.to, inner) + "A" + inner + "," + inner + " 0 " + big + " 0 " + at(p.from, inner) + "Z", fill: sl.color, stroke: SURFACE, "stroke-width": 2, "stroke-linejoin": "round" });
+      shape.setAttribute("class", "slice" + (sl.open ? " click" : "")); shape.setAttribute("data-slice", sl.name);
+      shape.addEventListener("pointermove", function (e) { showTip(sl.name, [{ name: C.percent(p.share, p.share < 0.1 ? 1 : 0) + " of what is here", value: o.fmt(sl.v), color: sl.color, kind: "bar" }], e.clientX, e.clientY); });
+      shape.addEventListener("pointerleave", hideTip);
+      if (sl.open) shape.addEventListener("click", sl.open);
+      root.appendChild(shape);
+    });
+    if (o.big) root.appendChild(s("text", { x: r, y: r + (o.small ? 2 : 7), "text-anchor": "middle", class: "ring-big" }, o.big));
+    if (o.small) root.appendChild(s("text", { x: r, y: r + 21, "text-anchor": "middle", class: "ring-small" }, o.small));
+    node.appendChild(root);
+    return node;
+  }
+
   /** Draw every chart now in the page. Charts need their real width, so this runs after the page is laid out. */
   function drawAll(scope) { Array.prototype.forEach.call((scope || document).querySelectorAll(".chart"), function (n) { if (n.draw) n.draw(); }); }
   var waiting = null;
   window.addEventListener("resize", function () { clearTimeout(waiting); waiting = setTimeout(function () { hideTip(); drawAll(); }, 80); });
 
-  window.HubCharts = { chart: chart, steps: steps, spark: spark, drawAll: drawAll, hideTip: hideTip, colors: COLORS };
+  window.HubCharts = { chart: chart, steps: steps, ring: ring, spark: spark, drawAll: drawAll, hideTip: hideTip, colors: COLORS };
 })();

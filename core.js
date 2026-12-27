@@ -737,7 +737,114 @@
     return { lines: all, big: big, planned: all - big };
   }
 
-  var api = { readPurchases: readPurchases, mergePurchases: mergePurchases, findPaid: findPaid, planSums: planSums, recYearly: recYearly, recChanged: recChanged, recState: recState, recSince: recSince, recOpenAmount: recOpenAmount, recView: recView, recTop: recTop, recBase: recBase, recFollow: recFollow, recReach: recReach, recAccounts: recAccounts, recEarlier: recEarlier, readChoices: readChoices, mergeChoices: mergeChoices, moveChoices: moveChoices, walkLines: walkLines, wholeDollars: wholeDollars, walkSums: walkSums, money: money, parseMoney: parseMoney, yearFraction: yearFraction, pace: pace, checkGoal: checkGoal, readStore: readStore, goalFor: goalFor, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, cumulative: cumulative, sortBy: sortBy, flip: flip, paceLine: paceLine, change: change, axisLabels: axisLabels, notReturned: notReturned, mergeStore: mergeStore, roundCents: roundCents, sourceProblem: sourceProblem, dataProblem: dataProblem, bankSummary: bankSummary,
+  // ---------------------------------------------------------------- the year-end estimate, what you add to net worth, and what you marked as handled
+  /** An estimate is shown to the nearest hundred dollars: more digits would claim more than anyone knows. */
+  function aboutCents(cents) { return Math.round(cents / 10000) * 10000 || 0; }
+  /**
+   * The year-end estimate with the money you switched on. E: year_end from the data file. count: {id: {on}}.
+   * Money you are waiting on is out unless its switch is on, and it is never added once it has come in.
+   */
+  function estimateOf(E, count) {
+    if (!E) return null;
+    if (E.state !== "ok") return { state: E.state, from: E.from };
+    var on = (E.expected || []).filter(function (x) { return !x.came && count && count[x.id] && count[x.id].on === true; });
+    var extra = on.reduce(function (s, x) { return s + x.v; }, 0), exact = E.exact + extra;
+    var lines = !E.lines ? null : E.lines.map(function (l) {
+      var add = on.filter(function (x) { return x.line === l.key; }), more = add.reduce(function (s, x) { return s + x.v; }, 0);
+      return { key: l.key, l: l.l, measures: l.measures, basis: l.basis, parts: l.parts || null, items: l.items, added: add, actual: l.actual, to_come: l.to_come + more, end: l.actual + l.to_come + more };
+    });
+    return { state: "ok", so_far: E.so_far, exact: exact, about: aboutCents(exact), to_come: exact - E.so_far, extra: extra, on: on, lines: lines };
+  }
+
+  /** One row of the math behind an estimate, in words that multiply out: "12 x Water at 70" only when all twelve are 70. */
+  function mathLabel(i, fmt) {
+    if (!(i.n > 1) || i.counted) return i.l;
+    return i.n + " x " + i.l + (i.each * i.n === i.v ? " at " + fmt(Math.abs(i.each)) : ", amounts differ");
+  }
+
+  var MORE_SCHEMA = 1;
+  function day(text) { return /^\d{4}-\d\d-\d\d$/.test(text || "") ? text : ""; }
+  function emptyMore() { return { schema: MORE_SCHEMA, worth: [], loans: {}, handled: {}, count: {}, hide: {} }; }
+  /**
+   * What you added in the browser: net worth items, loan balances, flags you handled, waiting money you switched on, sections you closed.
+   * Reads the browser's copy or the "more" part of a goals file. Never throws; what cannot be read is left out.
+   */
+  function readMore(text, maxAbsCents) {
+    var out = emptyMore(), raw;
+    try { raw = JSON.parse(text || "{}"); } catch (e) { return out; }
+    raw = raw && typeof raw === "object" ? (raw.more && typeof raw.more === "object" ? raw.more : raw) : {};
+    function good(v) { return typeof v === "number" && Number.isFinite(v) && !(maxAbsCents && Math.abs(v) > maxAbsCents); }
+    function each(o, fn) { if (o && typeof o === "object" && !Array.isArray(o)) Object.keys(o).forEach(function (k) { if (o[k] && typeof o[k] === "object") fn(k, o[k]); }); }
+    (Array.isArray(raw.worth) ? raw.worth : []).forEach(function (w) {
+      if (!w || typeof w.id !== "string" || !w.id || !good(w.v) || out.worth.some(function (x) { return x.id === w.id; })) return;
+      out.worth.push({ id: w.id, kind: String(w.kind || ""), l: String(w.l || "").slice(0, 60), v: Math.abs(roundCents(w.v)), asof: day(w.asof), at: String(w.at || ""), gone: w.gone === true });
+    });
+    each(raw.loans, function (k, v) { if (v.v === null || good(v.v)) out.loans[k] = { v: v.v === null ? null : Math.abs(roundCents(v.v)), asof: day(v.asof), at: String(v.at || "") }; });
+    ["handled", "count", "hide"].forEach(function (part) { each(raw[part], function (k, v) { out[part][k] = { on: v.on === true, at: String(v.at || "") }; }); });
+    return out;
+  }
+  /** Two copies into one: for the same thing the one changed later wins, a removed one included. */
+  function mergeMore(mine, theirs) {
+    var out = JSON.parse(JSON.stringify(mine));
+    theirs.worth.forEach(function (t) {
+      var i = out.worth.findIndex(function (m) { return m.id === t.id; });
+      if (i === -1) out.worth.push(t); else if (t.at > out.worth[i].at) out.worth[i] = t;
+    });
+    ["loans", "handled", "count", "hide"].forEach(function (part) {
+      Object.keys(theirs[part]).forEach(function (k) { if (!out[part][k] || theirs[part][k].at > out[part][k].at) out[part][k] = theirs[part][k]; });
+    });
+    return out;
+  }
+  function moreCount(m) { return m.worth.filter(function (w) { return !w.gone; }).length + Object.keys(m.loans).length + Object.keys(m.handled).length + Object.keys(m.count).length; }
+
+  /**
+   * Net worth with what you typed laid over it. W: worth from the data file. A typed loan counts only on a home that has no loan in
+   * the numbers. What is missing stays out of the total and is named, never counted as zero.
+   * Gives {label, v, worth, owed, missing, typed, sections: [{key, l, v, rows}], areas: [{key, l, v}], less}.
+   */
+  function worthView(W, more, today) {
+    var missing = W.missing.slice(), kinds = {}, typed = 0;
+    (W.kinds || []).forEach(function (k) { kinds[k.key] = k; });
+    var rows = W.rows.map(function (r) {
+      var o = {}; Object.keys(r).forEach(function (k) { o[k] = r[k]; });
+      var loan = more.loans[r.key];
+      if (r.needs === "loan" && loan && loan.v !== null) {
+        o.owed = loan.v ? -loan.v : 0; o.yours = r.worth - loan.v; o.counted = true; o.loan_asof = loan.asof; o.loan_typed = true; typed += 1;
+        o.loan_old = isOld(loan.asof);
+        missing = missing.filter(function (n) { return r.l.indexOf(n) !== 0; });
+      }
+      return o;
+    });
+    function isOld(asof) { return !!(asof && today && W.typed_old_after_days && ageDays(asof, today) > W.typed_old_after_days); }
+    more.worth.forEach(function (w) {
+      var k = kinds[w.kind];
+      if (w.gone || !k) return;
+      typed += 1;
+      rows.push({ key: "typed|" + w.id, id: w.id, l: w.l || k.l, kind: k.l, section: k.section, typed: true, counted: true, worth: k.owed ? 0 : w.v, owed: k.owed ? (w.v ? -w.v : 0) : 0, yours: k.owed ? (w.v ? -w.v : 0) : w.v, asof: w.asof, old: isOld(w.asof), needs: null });
+    });
+    var sections = (W.sections || [{ key: "all", l: "What you own and owe", groups: W.groups.map(function (g) { return g.key; }) }]).map(function (sec) { return { key: sec.key, l: sec.l, v: 0, rows: [] }; }), at = {};
+    sections.forEach(function (sec) { at[sec.key] = sec; });
+    rows.forEach(function (r) {
+      var home = r.section ? at[r.section] : null;
+      if (!home) (W.sections || []).forEach(function (sec) { if (!home && sec.rows && sec.rows.indexOf(r.key) !== -1) home = at[sec.key]; });
+      if (!home) (W.sections || []).forEach(function (sec) { if (!home && sec.groups.indexOf(r.group) !== -1) home = at[sec.key]; });
+      home = home || sections[sections.length - 1];
+      home.rows.push(r);
+      if (r.counted) home.v += r.yours;
+    });
+    var counted = rows.filter(function (r) { return r.counted; });
+    function total(k) { return counted.reduce(function (s, r) { return s + (r[k] || 0); }, 0); }
+    var shown = sections.filter(function (sec) { return sec.rows.length; });
+    return { label: missing.length ? (W.headline_without || "Net worth without {names}").replace("{names}", missing.join(" and ")) : W.headline || "Net worth", v: total("yours"), worth: total("worth"), owed: total("owed"), missing: missing, typed: typed, sections: shown,
+      areas: shown.filter(function (sec) { return sec.v > 0; }).map(function (sec) { return { key: sec.key, l: sec.l, v: sec.v }; }), less: shown.filter(function (sec) { return sec.v < 0; }).map(function (sec) { return { key: sec.key, l: sec.l, v: sec.v }; }) };
+  }
+  /** The slices of a ring, as shares of a full turn. Amounts that are zero or less have no slice. */
+  function shares(values) {
+    var all = values.reduce(function (s, v) { return s + Math.max(0, v); }, 0), run = 0;
+    return values.map(function (v) { var part = all ? Math.max(0, v) / all : 0, out = { from: run, to: run + part, share: part }; run += part; return out; });
+  }
+
+  var api = { aboutCents: aboutCents, estimateOf: estimateOf, mathLabel: mathLabel, emptyMore: emptyMore, readMore: readMore, mergeMore: mergeMore, moreCount: moreCount, worthView: worthView, shares: shares, readPurchases: readPurchases, mergePurchases: mergePurchases, findPaid: findPaid, planSums: planSums, recYearly: recYearly, recChanged: recChanged, recState: recState, recSince: recSince, recOpenAmount: recOpenAmount, recView: recView, recTop: recTop, recBase: recBase, recFollow: recFollow, recReach: recReach, recAccounts: recAccounts, recEarlier: recEarlier, readChoices: readChoices, mergeChoices: mergeChoices, moveChoices: moveChoices, walkLines: walkLines, wholeDollars: wholeDollars, walkSums: walkSums, money: money, parseMoney: parseMoney, yearFraction: yearFraction, pace: pace, checkGoal: checkGoal, readStore: readStore, goalFor: goalFor, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, cumulative: cumulative, sortBy: sortBy, flip: flip, paceLine: paceLine, change: change, axisLabels: axisLabels, notReturned: notReturned, mergeStore: mergeStore, roundCents: roundCents, sourceProblem: sourceProblem, dataProblem: dataProblem, bankSummary: bankSummary,
     groupLines: groupLines, sumLines: sumLines, ageDays: ageDays, search: search, usDate: usDate, percent: percent, STORE_SCHEMA: STORE_SCHEMA };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.HubCore = api;

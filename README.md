@@ -1,6 +1,6 @@
 # Finance Hub page
 
-The page files of Finance Hub, version 1.2.0. This repo holds no figures.
+The page files of Finance Hub. The version is in `version.js`. This repo holds no figures.
 
 The page reads its numbers from a private repo with a read-only access key that stays in the browser. Without a key it shows a screen asking for one and nothing else.
 
