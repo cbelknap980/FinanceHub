@@ -78,7 +78,7 @@
     var holder = h("div", "chart-plot");
     if (opts.series.length > 1 || opts.ref) node.appendChild(legend(opts));
     node.appendChild(holder);
-    node.draw = function () { var w = holder.clientWidth; if (w > 0) draw(holder, opts, w); };
+    node.draw = function (wide) { var w = wide || holder.clientWidth; if (w > 0) draw(holder, opts, w); };
     return node;
   }
 
@@ -137,7 +137,7 @@
       ends.forEach(function (e) { if (e.total !== 0 && (biggest === null || Math.abs(e.total) > Math.abs(biggest.total))) biggest = e; });
       if (biggest) pick[biggest.j] = biggest;
       for (i = ends.length - 1; i >= 0; i--) if (ends[i].total !== 0) { pick[ends[i].j] = ends[i]; break; }
-      Object.keys(pick).forEach(function (j) { var e = pick[j]; labelsToDraw.push({ x: cx(e.j), y: e.total >= 0 ? e.yTop - 5 : e.yBottom + 13, text: fmt(e.total), anchor: "middle" }); });
+      Object.keys(pick).forEach(function (j) { var e = pick[j]; labelsToDraw.push({ x: cx(e.j), y: e.total >= 0 || e.yBottom + 13 > H - 21 ? e.yTop - 5 : e.yBottom + 13, text: fmt(e.total), anchor: "middle" }); });      // under a bar that goes down, unless that would sit on the month's name: then above it
     } else {
       o.series.forEach(function (sr, si) {
         var pts = [];
@@ -180,7 +180,7 @@
       var rj = refAt(j);
       if (rj !== null && rj !== undefined) rows.push({ name: o.ref.label, value: fmt(rj), kind: "ref" });
       var box = root.getBoundingClientRect();
-      showTip(o.labels[j] + (o.period ? " " + o.period : "") + (o.partial && j === upto - 1 ? " " + o.partial : ""), rows, box.left + cx(j) + (stacked ? Math.min(12, band / 2) : 0), box.top + top + ph * 0.35);
+      showTip(o.titles ? o.titles[j] : o.labels[j] + (o.period ? " " + o.period : "") + (o.partial && j === upto - 1 ? " " + o.partial : ""), rows, box.left + cx(j) + (stacked ? Math.min(12, band / 2) : 0), box.top + top + ph * 0.35);
     }
     function leave() { at = -1; wash.setAttribute("visibility", "hidden"); cross.setAttribute("visibility", "hidden"); dots.forEach(function (d) { d.setAttribute("visibility", "hidden"); }); hideTip(); }
     root.addEventListener("pointermove", function (e) {
@@ -191,11 +191,19 @@
       if (j !== at) point(j);
     });
     root.addEventListener("pointerleave", leave);
+    if (o.open) {                                            // a click on a month opens what is behind it
+      root.classList.add("opens");
+      root.addEventListener("click", function (e) {
+        var box = root.getBoundingClientRect(), j = Math.floor((e.clientX - box.left - left) / band);
+        if (j >= 0 && j < upto) o.open(j);
+      });
+    }
     root.addEventListener("focus", function () { if (root.matches(":focus-visible")) point(upto - 1); });
     root.addEventListener("blur", leave);
     root.addEventListener("keydown", function (e) {
       if (e.key === "ArrowLeft") { point((at < 0 ? upto : at) - 1); e.preventDefault(); }
       else if (e.key === "ArrowRight") { point(at + 1); e.preventDefault(); }
+      else if (e.key === "Enter" && o.open && at >= 0) { e.preventDefault(); o.open(at); }
       else if (e.key === "Escape") leave();
     });
     holder.replaceChildren(root);
@@ -207,8 +215,8 @@
   function steps(o) {
     var node = h("div", "chart"), holder = h("div", "chart-plot");
     node.appendChild(holder);
-    node.draw = function () {
-      var W = holder.clientWidth, H = o.height || 230, n = o.steps.length, run = 0, lo = 0, hi = 0;
+    node.draw = function (wide) {
+      var W = wide || holder.clientWidth, H = o.height || 230, n = o.steps.length, run = 0, lo = 0, hi = 0;
       if (W <= 0) return;
       var bars = o.steps.map(function (st) {
         var level = st.to !== undefined, from = level ? 0 : run, to = level ? st.to : run + st.v;
@@ -277,9 +285,14 @@
   }
 
   /** Draw every chart now in the page. Charts need their real width, so this runs after the page is laid out. */
-  function drawAll(scope) { Array.prototype.forEach.call((scope || document).querySelectorAll(".chart"), function (n) { if (n.draw) n.draw(); }); }
+  function drawAll(scope, wide) { Array.prototype.forEach.call((scope || document).querySelectorAll(".chart"), function (n) { if (n.draw) n.draw(wide); }); }
   var waiting = null;
   window.addEventListener("resize", function () { clearTimeout(waiting); waiting = setTimeout(function () { hideTip(); drawAll(); }, 80); });
+  /* On paper every card is one column wide and narrower than the screen. A graph drawn for the screen would be cut off or shrunk
+     until its labels cannot be read, so each one is drawn again at paper width before printing and at its own width after. */
+  var PAPER = 690;
+  window.addEventListener("beforeprint", function () { clearTimeout(waiting); hideTip(); drawAll(null, PAPER); });
+  window.addEventListener("afterprint", function () { drawAll(); });
 
   window.HubCharts = { chart: chart, steps: steps, ring: ring, spark: spark, drawAll: drawAll, hideTip: hideTip, colors: COLORS };
 })();

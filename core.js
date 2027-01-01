@@ -844,7 +844,204 @@
     return values.map(function (v) { var part = all ? Math.max(0, v) / all : 0, out = { from: run, to: run + part, share: part }; run += part; return out; });
   }
 
-  var api = { aboutCents: aboutCents, estimateOf: estimateOf, mathLabel: mathLabel, emptyMore: emptyMore, readMore: readMore, mergeMore: mergeMore, moreCount: moreCount, worthView: worthView, shares: shares, readPurchases: readPurchases, mergePurchases: mergePurchases, findPaid: findPaid, planSums: planSums, recYearly: recYearly, recChanged: recChanged, recState: recState, recSince: recSince, recOpenAmount: recOpenAmount, recView: recView, recTop: recTop, recBase: recBase, recFollow: recFollow, recReach: recReach, recAccounts: recAccounts, recEarlier: recEarlier, readChoices: readChoices, mergeChoices: mergeChoices, moveChoices: moveChoices, walkLines: walkLines, wholeDollars: wholeDollars, walkSums: walkSums, money: money, parseMoney: parseMoney, yearFraction: yearFraction, pace: pace, checkGoal: checkGoal, readStore: readStore, goalFor: goalFor, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, cumulative: cumulative, sortBy: sortBy, flip: flip, paceLine: paceLine, change: change, axisLabels: axisLabels, notReturned: notReturned, mergeStore: mergeStore, roundCents: roundCents, sourceProblem: sourceProblem, dataProblem: dataProblem, bankSummary: bankSummary,
+  // ---------------------------------------------------------------- new in 1.8.0: periods, lumpy budgets, since, data age, search, CSV
+  var MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var MONTH_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  function ordinal(n) { var t = n % 100; return n + (t >= 11 && t <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th"); }
+  /** The whole months of its year that a last bank line covers. A month counts once its last day is in. */
+  function fullMonths(throughIso) {
+    if (!throughIso) return 0;
+    var y = +throughIso.slice(0, 4), m = +throughIso.slice(5, 7), d = +throughIso.slice(8, 10);
+    return m - 1 + (d >= new Date(Date.UTC(y, m, 0)).getUTCDate() ? 1 : 0);
+  }
+  /** Which pick the Overview card opens on: "last12" while the newest year has fewer full months than the rules say, else "year". */
+  function opensOn(periods, throughIso) {
+    if (!periods || !periods.last12) return "year";
+    return fullMonths(throughIso) < periods.rules.open_on_window_until_full_months ? "last12" : "year";
+  }
+  /** The label of each month of the window. The newest one says so when it is a part month. */
+  function windowLabels(last12, partWords) {
+    return last12.months.map(function (ym, i) {
+      var name = MONTH_SHORT[+ym.slice(5, 7) - 1];
+      return i === last12.months.length - 1 && last12.part_day ? String(partWords || "{month}, to the {day}").replace("{month}", name).replace("{day}", ordinal(last12.part_day)) : name;
+    });
+  }
+  function monthTitle(ym) { return MONTH_LONG[+ym.slice(5, 7) - 1] + " " + ym.slice(0, 4); }
+
+  /**
+   * Whether a spending category is lumpy for the budget it is held against, as {months} or null. map is years[y].lumpy.
+   * With last year's one-offs taken out of the budgets, the test made without them counts, except for a budget typed by hand.
+   */
+  function lumpyOf(map, name, oneOffsOut, typed) {
+    var e = map && map[name];
+    if (!e) return null;
+    var withAll = !oneOffsOut || !!typed;
+    return (withAll ? e["in"] : e.out) ? { months: withAll ? e.months : e.months_out } : null;
+  }
+  function paceStatus(diff, expected, flag) {
+    if (diff > 0) return "ahead";
+    if (diff < 0 && Math.abs(diff) > Math.abs(expected) * (flag.behind_by_percent / 100) && Math.abs(diff) > flag.behind_by_amount_cents) return "behind";
+    return "on pace";
+  }
+  /**
+   * One category against its budget. Spending is negative and so is its budget. kind: "none" (no budget), "in" (the budget is
+   * money in: nothing is judged), "lumpy" (as planned until it passes the budget) or "everyday" (the straight line of pace()).
+   * left is what remains of the budget, negative once over it; tick is where expected so far sits on a bar as long as the budget.
+   * A category with no budget, or one whose budget is money in, is not judged, but it has a left all the same (what it spent
+   * against nothing, or against the money expected), so that the Left column adds up to what is left of the whole budget.
+   */
+  function budgetRow(budget, spent, fraction, flag, lumpy) {
+    if (budget === null || budget === undefined) return { kind: "none", left: spent ? spent : null };
+    if (budget > 0) return { kind: "in", left: spent - budget };
+    var left = spent - budget, over = left < 0 ? -left : null;
+    if (lumpy) return { kind: "lumpy", left: left, over: over, status: over === null ? "as planned" : "over", months: lumpy.months };
+    var p = pace(budget, spent, fraction, flag);
+    return { kind: "everyday", left: left, over: over, pace: p, tick: p.expected === null || !budget ? null : p.expected / budget };
+  }
+  /**
+   * Pace for all of personal spending when some categories are lumpy. lumpy: [{budget, spent}] for each lumpy category with a
+   * spending budget. Expected so far is the straight-line share of the goal less those budgets, plus what is spent so far in
+   * each of them up to its budget. With no lumpy category this is pace() exactly.
+   */
+  function paceWithLumpy(goalCents, actualCents, fraction, flag, lumpy) {
+    var p = pace(goalCents, actualCents, fraction, flag);
+    if (!lumpy || !lumpy.length || p.expected === null) return p;
+    var budgets = 0, paid = 0;
+    lumpy.forEach(function (x) { budgets += x.budget; paid += Math.min(0, Math.max(x.spent, x.budget)); });
+    // the rest of spending cannot be expected to bring money in: with budgets for these categories larger than the whole goal, it is expected at nothing
+    var expected = roundCents(Math.min(0, goalCents - budgets) * fraction) + paid, diff = actualCents - expected;
+    return { status: paceStatus(diff, expected, flag), expected: expected, diff: diff, projected: p.projected, lumpy: lumpy.length };
+  }
+  /** What is left of a spending budget, and what that is a month for the months after the month of the last bank line. */
+  function leftOfBudget(goalCents, spentCents, throughIso) {
+    if (goalCents === null || goalCents === undefined || !throughIso) return null;
+    var left = spentCents - goalCents, months = 12 - parseInt(throughIso.slice(5, 7), 10);
+    return { left: left, months: months, a_month: left > 0 && months > 0 ? roundCents(left / months) : null };
+  }
+
+  /** The move a chip shows: Savings for "savings", else that measure. null when there is no baseline. */
+  function sinceMove(S, key, year) {
+    if (!S || !S.by_year) return null;      // no baseline, or numbers without each year's own move: no mark
+    return (S.by_year[String(year)] || {})[key] || 0;
+  }
+  /** The other years whose same number moved since the last update, oldest first: [{ y, move }]. */
+  function sinceOthers(S, key, year) {
+    if (!S || !S.by_year) return [];
+    return Object.keys(S.by_year).sort().filter(function (y) { return y !== String(year) && S.by_year[y][key]; }).map(function (y) { return { y: y, move: S.by_year[y][key] }; });
+  }
+  /**
+   * The rows of the "since" panel: the largest measures, the tab's own measure when it is not among them, and everything else.
+   * parts are the measures Savings is made of; a row that is one of them comes out of "everything else", so the rows still add up.
+   */
+  function sinceRows(S, own, parts) {
+    var rows = S.rows.map(function (r) { return { k: r.k, l: r.l, move: r.move }; }), rest = S.rest;
+    if (own && !rows.some(function (r) { return r.k === own; })) {
+      var move = (S.measures && S.measures[own]) || 0, inSavings = (parts || []).indexOf(own) !== -1;
+      rows.push({ k: own, l: null, move: move, beside: !inSavings });
+      if (inSavings) rest -= move;
+    }
+    return { rows: rows, rest: rest };
+  }
+
+  /** null, "note" (old enough to say so) or "warn" (too old), from the two values of the rules file. */
+  function ageStep(age, rules) {
+    if (age === null || age === undefined) return null;
+    if (age > rules.warn_after_days) return "warn";
+    return rules.show_after_days !== undefined && rules.show_after_days !== null && age >= rules.show_after_days ? "note" : null;
+  }
+  /** What should have posted before today, and what is still coming. */
+  function splitDue(list, todayIso) {
+    return { before: list.filter(function (x) { return x.d < todayIso; }), coming: list.filter(function (x) { return x.d >= todayIso; }) };
+  }
+
+  /**
+   * How many rows of each list a short card shows: all of both when they fit, else each list gets half, and the room one
+   * list does not need goes to the other. So a long list of what should have posted never hides what is coming up.
+   */
+  function dueShown(before, coming, rows) {
+    if (before + coming <= rows) return { before: before, coming: coming };
+    var b = Math.min(before, Math.floor(rows / 2)), c = Math.min(coming, rows - b);
+    return { before: Math.min(before, rows - c), coming: c };
+  }
+  /** Which budget lines are small enough to fold away: a budget and a spend both under the small amount, and not over its budget. */
+  function smallBudgetLine(budgetCents, spentCents, over, smallCents) {
+    return Math.abs(budgetCents || 0) < smallCents && Math.abs(spentCents || 0) < smallCents && !over;
+  }
+
+  /** What was typed, word by word: an amount ($, a sign, a thousands comma, a point or cents), a word of only digits, or text. */
+  function searchWords(query) {
+    return String(query || "").trim().split(/\s+/).filter(Boolean).map(function (w) {
+      var m = /^[-+]?\$?((?:\d{1,3}(?:,\d{3})+)|\d+)(\.\d{0,2})?$/.exec(w);
+      if (m && (/[-+$,]/.test(w) || m[2])) {
+        var dollars = parseInt(m[1].replace(/,/g, ""), 10), after = m[2] ? m[2].slice(1) : "";
+        // "5.5" is five dollars fifty; "5." says no more than "5"
+        return after ? { kind: "amount", cents: dollars * 100 + parseInt(after.length === 1 ? after + "0" : after, 10) } : { kind: "amount", dollars: dollars };
+      }
+      return /^\d+$/.test(w) ? { kind: "digits", text: w } : { kind: "text", text: w.toLowerCase() };
+    });
+  }
+  function roundsTo(cents, dollars) { return Math.round(Math.abs(cents) / 100) === dollars; }
+  function lineHas(t, w, rules) {
+    if (w.kind === "amount") return w.cents !== undefined ? Math.abs(t.v) === w.cents : roundsTo(t.v, w.dollars);
+    if (w.kind === "digits") return rules.digit_word_fields.some(function (f) { return String(t[f] || "").toLowerCase().split(/[^a-z0-9]+/).indexOf(w.text) !== -1; });
+    return rules.text_fields.some(function (f) { return String(t[f] || "").toLowerCase().indexOf(w.text) !== -1; });
+  }
+  /**
+   * The lines that hold every word typed. A single word of only digits also counts the lines that round to that many dollars:
+   * they are the result when no text matches (by_amount), and an offer {n, dollars} when some text does.
+   */
+  function searchLines(lines, query, rules) {
+    var words = searchWords(query);
+    if (!words.length) return { lines: [], offer: null, by_amount: false };
+    var found = lines.filter(function (t) { return words.every(function (w) { return lineHas(t, w, rules); }); });
+    if (words.length === 1 && words[0].kind === "digits") {
+      var dollars = parseInt(words[0].text, 10), about = lines.filter(function (t) { return roundsTo(t.v, dollars); });
+      if (!found.length) return { lines: about, offer: null, by_amount: about.length > 0, dollars: dollars };
+      if (about.length) return { lines: found, offer: { n: about.length, dollars: dollars }, by_amount: false };
+    }
+    return { lines: found, offer: null, by_amount: false };
+  }
+  /** The calendar months with data in a picked span, as "YYYY-MM". through: {year: last bank line}; pick: a year or "all". */
+  function spanMonths(through, pick, lastYear) {
+    var out = [];
+    Object.keys(through).sort().forEach(function (y) {
+      if (pick !== "all" && pick !== y) return;
+      var n = y === String(lastYear) ? (through[y] ? parseInt(through[y].slice(5, 7), 10) : 0) : 12;
+      for (var m = 1; m <= n; m++) out.push(y + "-" + (m < 10 ? "0" : "") + m);
+    });
+    return out;
+  }
+  /** What a list of found lines comes to: total, count, an average a month over the span's months, by tag and by month. */
+  function searchSummary(found, months) {
+    var total = sumLines(found), tags = {}, by = {};
+    months.forEach(function (ym) { by[ym] = 0; });
+    found.forEach(function (t) {
+      var k = t.t || "";
+      tags[k] = tags[k] || { tag: k, total: 0, count: 0 };
+      tags[k].total += t.v; tags[k].count += 1;
+      by[t.d.slice(0, 7)] = (by[t.d.slice(0, 7)] || 0) + t.v;
+    });
+    var list = Object.keys(tags).map(function (k) { return tags[k]; }).sort(function (a, b) { return Math.abs(b.total) - Math.abs(a.total) || (a.tag < b.tag ? -1 : 1); });
+    var keys = Object.keys(by).sort();
+    return { total: total, count: found.length, months: months.length, average: months.length ? roundCents(total / months.length) : null, tags: list, by_month: keys.map(function (k) { return { ym: k, v: by[k] }; }) };
+  }
+
+  /** One cell of a CSV file. {cents} is money: an exact number with cents. Anything else is its text, kept from running as a formula. */
+  function csvCell(c) {
+    if (c !== null && typeof c === "object") {
+      if (c.cents === null || c.cents === undefined) return "";
+      var a = Math.abs(c.cents), tail = a % 100;
+      return (c.cents < 0 ? "-" : "") + Math.floor(a / 100) + "." + (tail < 10 ? "0" : "") + tail;
+    }
+    var s = c === null || c === undefined ? "" : String(c);
+    if (/^[=+\-@\t\r\n]/.test(s)) s = "'" + s;
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function csv(rows) { return rows.map(function (r) { return r.map(csvCell).join(","); }).join("\r\n") + "\r\n"; }
+
+
+  var api = { addDays: addDays, fullMonths: fullMonths, opensOn: opensOn, windowLabels: windowLabels, monthTitle: monthTitle, ordinal: ordinal, lumpyOf: lumpyOf, budgetRow: budgetRow, dueShown: dueShown, smallBudgetLine: smallBudgetLine, paceWithLumpy: paceWithLumpy, leftOfBudget: leftOfBudget, sinceMove: sinceMove, sinceOthers: sinceOthers, sinceRows: sinceRows, ageStep: ageStep, splitDue: splitDue, searchWords: searchWords, searchLines: searchLines, spanMonths: spanMonths, searchSummary: searchSummary, csvCell: csvCell, csv: csv,
+    aboutCents: aboutCents, estimateOf: estimateOf, mathLabel: mathLabel, emptyMore: emptyMore, readMore: readMore, mergeMore: mergeMore, moreCount: moreCount, worthView: worthView, shares: shares, readPurchases: readPurchases, mergePurchases: mergePurchases, findPaid: findPaid, planSums: planSums, recYearly: recYearly, recChanged: recChanged, recState: recState, recSince: recSince, recOpenAmount: recOpenAmount, recView: recView, recTop: recTop, recBase: recBase, recFollow: recFollow, recReach: recReach, recAccounts: recAccounts, recEarlier: recEarlier, readChoices: readChoices, mergeChoices: mergeChoices, moveChoices: moveChoices, walkLines: walkLines, wholeDollars: wholeDollars, walkSums: walkSums, money: money, parseMoney: parseMoney, yearFraction: yearFraction, pace: pace, checkGoal: checkGoal, readStore: readStore, goalFor: goalFor, dollars: dollars, show: show, compact: compact, niceTicks: niceTicks, cumulative: cumulative, sortBy: sortBy, flip: flip, paceLine: paceLine, change: change, axisLabels: axisLabels, notReturned: notReturned, mergeStore: mergeStore, roundCents: roundCents, sourceProblem: sourceProblem, dataProblem: dataProblem, bankSummary: bankSummary,
     groupLines: groupLines, sumLines: sumLines, ageDays: ageDays, search: search, usDate: usDate, percent: percent, STORE_SCHEMA: STORE_SCHEMA };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.HubCore = api;

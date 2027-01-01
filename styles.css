@@ -454,3 +454,57 @@ dl.how.short { columns: 4; } dl.how.short div { margin-bottom: 7px; } dl.how but
 .insights .card > h3 { grid-column: 1 / -1; margin-bottom: 2px; } .insights .foldbox { border: 0; margin: 0; padding: 0; } .insights .insight-big { margin: 0; font-size: 21px; } .insights .foldbox.open { grid-column: 1 / -1; }
 .notecard .lead { font-weight: 600; margin: 4px 0 0; }
 .say { white-space: nowrap; } @media (max-width: 1500px) { .step .step-last { display: none; } }
+
+/* ---------------------------------------------------------------- new in 1.8.0 */
+/* the top bar: how old the data is, search, save and print */
+.top { flex-wrap: wrap; row-gap: 6px; }
+.top .state { display: flex; align-items: center; gap: 12px; margin-left: auto; white-space: nowrap; }
+.top .agenote { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.top input.search { width: 262px; margin: 0; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-size: 13px; }
+.top input.search:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent-soft); }
+.top .tool { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 5px 10px; font-size: 12.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.top .tool:hover { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 1500px) { .top input.search { width: 236px; } }
+select.pick { padding: 5px 9px; border: 1px solid var(--line); border-radius: 8px; background: #fff; font-weight: 600; font-size: 13px; max-width: 320px; }
+th.part .part-day { display: block; font-weight: 400; font-size: 11px; color: var(--quiet); white-space: nowrap; }
+/* this time last year, and the chip that opens what changed */
+.delta.lastyear { white-space: nowrap; }
+.tile-foot .delta.lastyear { flex-basis: 100%; }
+button.sincechip { border: 0; background: none; padding: 0; cursor: pointer; font-size: 12.5px; text-decoration: underline dotted; text-underline-offset: 3px; }
+button.sincechip:hover { text-decoration: underline; }
+.key-main .hero-side .side-more { display: block; font-size: 13px; font-weight: 400; color: #c5d6ee; }
+.drill .close.save { margin-right: 8px; }
+.drill.since table { margin-bottom: 12px; } .drill.since td.up { color: var(--good); } .drill.since td.down { color: var(--bad); } .drill.since .foldbox { margin-top: 8px; }
+/* the last 12 months */
+.winbar { margin: 0 0 4px; } .chart-svg.opens { cursor: pointer; }
+/* spending against its budget: the bar is as long as the budget, filled with what is spent, with a tick at expected so far */
+.track .budget { position: absolute; top: -3px; height: 18px; box-sizing: border-box; background: var(--soft); border: 1px solid #cdd6e3; border-radius: 4px; }
+.track .tick { position: absolute; top: -5px; bottom: -5px; width: 2px; margin-left: -1px; background: var(--ink); border-radius: 1px; z-index: 1; }
+td.num.over { color: var(--bad); white-space: nowrap; }
+table.budgeted td.barcell { width: 22%; }
+@media (max-width: 1500px) { table.budgeted th { white-space: normal; } table.budgeted th, table.budgeted td { padding-left: 5px; padding-right: 5px; } table.pl.budgeted .barcell { width: 15%; } table.budgeted .pill { font-size: 11.5px; padding-left: 7px; padding-right: 7px; } }
+/* should have posted by now */
+table.coming tr.duehead td .hint { margin-left: 8px; font-weight: 400; }
+tr.child.fine td:first-child { padding-left: 52px; }
+@media (max-width: 1800px) { .grid.stack-narrow > .col { grid-column: 1 / -1; } .grid.stack-narrow table.pl.budgeted .barcell { width: 22%; } }
+table.coming tr.duehead td { color: var(--muted); font-size: 12px; font-weight: 600; padding-top: 8px; padding-bottom: 2px; border-bottom: 0; }
+table.found td.clip { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* print: the tab in view, whole, without the side bar or the buttons */
+@media print {
+  html, body, #app { height: auto; }
+  #app, .frame, .body { display: block; }
+  .tabs, .drill, .undo, .top .tool, .top input.search, .top .aboutbtn, .top .pill, .toggle, .bar button, .linkbtn, .close, button.fold .caret { display: none !important; }
+  .main { overflow: visible; padding: 0; }
+  .card, .tile, .key-main { box-shadow: none; break-inside: avoid; }
+  .key-main, .track div, .meter, .meter .fill, .legend-key, .dot { -webkit-print-color-adjust: exact; print-color-adjust: exact; }      /* bars and color keys keep their color on paper */
+  /* paper is narrower than the screen: one card under the other, and a graph drawn for the screen shrinks to its card instead of being cut off */
+  .grid, .cols, .cols.hero-row, .cols.wide-left { display: block; } .grid > .col + .col, .cols > * + * { margin-top: 16px; }
+  .chart-plot > svg { max-width: 100%; height: auto; }
+  ol.steps { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 24px; } .step + .step::before { content: none; } .say { white-space: normal; }
+  .keys { flex-wrap: wrap; } .keys > .tile { flex: 1 1 150px; } .key-main { min-width: 0; flex: 1 1 100%; }
+  th, td { padding: 4px 5px; } table.months th, table.months td { padding: 3px 2px; font-size: 10.5px; }
+  .top { padding-left: 0; padding-right: 0; }
+  /* the widest table: its headers and marks may wrap, so it fits the paper with any font the printer's machine has */
+  table.budgeted th { white-space: normal; } table.budgeted th, table.budgeted td { padding-left: 3px; padding-right: 3px; font-size: 12px; }
+  table.pl.budgeted .barcell { width: 8%; } table.budgeted .pill { font-size: 10.5px; padding: 1px 6px; white-space: normal; } table.budgeted .sub-count { display: none; }
+}

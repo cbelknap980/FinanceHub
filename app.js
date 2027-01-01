@@ -29,7 +29,7 @@
   // ---------------------------------------------------------------- state
   var RULE = (DATA.display && DATA.display.amounts) || "cents";
   var store = loadStore();
-  var state = { tab: "overview", year: String(DATA.meta.last_year), drill: null, byMonth: false, howQuery: "", undo: null, said: "", open: {}, sort: {}, chart: {}, goalYear: null, re: "rental", how: "words" };
+  var state = { tab: "overview", year: String(DATA.meta.last_year), drill: null, byMonth: false, howQuery: "", undo: null, said: "", open: {}, sort: {}, chart: {}, goalYear: null, re: "rental", how: "words", win: false, card12: null, cardKey: null, search: { q: "", year: "all", account: "", all: false } };
   readHash();
 
   function loadStore() {
@@ -109,6 +109,7 @@
   }
   function go(tab, year) {
     var before = state.tab;
+    if (tab) { state.search.q = ""; state.search.all = false; state.search.year = "all"; state.search.account = ""; }      // a click on a tab closes the search, and its year and account picks go with it
     if (year) state.goalYear = null;
     state.tab = tab || state.tab; state.year = year || state.year; state.drill = null; state.said = "";
     if (year && !DATA.years[state.year] && ["goals", "how", "savings"].indexOf(state.tab) === -1) state.tab = "goals";      // a year with no data yet has only its plan to show
@@ -138,6 +139,33 @@
     return out;
   }
   function prevView(key) { var p = DATA.previous; return p && p.views[state.year] ? p.views[state.year][key] : undefined; }
+  // ---------------------------------------------------------------- new in 1.8.0: the last 12 months and this time last year
+  var PER = DATA.periods || null, WIN = (PER && PER.last12) || null;
+  /** The 12-month picks are for the newest year only, and only when the builder could make the window. */
+  function hasWindow() { return !!WIN && isLatest(); }
+  function winOn() { return state.win && hasWindow(); }
+  function winLabels() { return C.windowLabels(WIN, PER.rules.words.part_month); }
+  /** The window's column headers. A part month says so on a second line, so the column stays as narrow as the others. */
+  function winHead() {
+    return winLabels().map(function (m) {
+      var cut = m.indexOf(", ");
+      if (cut === -1) return th(m, true);
+      return el("th", { class: "num part", "data-k": m, title: m }, m.slice(0, cut), el("span", { class: "part-day", text: m.slice(cut + 2) }));
+    });
+  }
+  function winWord() { return ", " + PER.rules.words.pick.toLowerCase(); }
+  /** The lines of the window, or of one of its months. */
+  function winLines(test, slot) {
+    var at = {};
+    WIN.months.forEach(function (m, i) { at[m] = i; });
+    return DATA.tx.filter(function (t) { var i = at[t.d.slice(0, 7)]; return i !== undefined && (slot === undefined || i === slot) && (!test || test(t)); });
+  }
+  /** One of the six numbers that carry "this time last year". Missing, never zero, when last year is not loaded. */
+  function lastYearNote(kind, key, flip) {
+    var S = PER && PER.same_time, v = S && isLatest() ? S[kind][key] : undefined;
+    if (v === undefined || v === null) return null;
+    return el("span", { class: "delta lastyear", "data-ly": key, "data-v": flip ? -v : v, title: C.usDate(S.from) + " to " + C.usDate(S.to) + ": " + C.money(flip ? -v : v) }, amt(flip ? -v : v) + " " + PER.rules.words.same_time);
+  }
   function prevMeasure(key) { var p = DATA.previous; return p && p.measures && p.measures[state.year] ? p.measures[state.year][key] : undefined; }
 
   // ---------------------------------------------------------------- small builders
@@ -164,7 +192,7 @@
   function exact(cents) { return RULE === "whole_dollars" && cents !== null && cents !== undefined ? C.money(cents) : null; }
   function num(cents, opts) {
     var missing = cents === null || cents === undefined;
-    return el("td", { class: "num" + (missing ? " missing" : ""), "data-v": missing ? null : cents, title: exact(cents) }, missing ? (opts && opts.blank ? "" : "not on file") : amt(cents, opts));
+    return el("td", { class: "num" + (missing ? " missing" : ""), "data-v": missing ? null : cents, "data-m": missing ? null : "1", title: exact(cents) }, missing ? (opts && opts.blank ? "" : "not on file") : amt(cents, opts));
   }
   function cnt(n, text) { return el("td", { class: "num", "data-v": n, text: text === undefined ? String(n) : text }); }
   function dateTd(iso) { return el("td", { "data-s": iso, class: "date", text: C.usDate(iso) }); }
@@ -175,6 +203,8 @@
     for (var i = 2; i < arguments.length; i++) add(c, arguments[i]);
     return c;
   }
+  /** A card with a name the tests and the saved tables can find it by. */
+  function named(name, c) { c.setAttribute("data-card", name); return c; }
   function flatten(list) { var out = []; (function walk(x) { if (Array.isArray(x)) x.forEach(walk); else if (x) out.push(x); })(list); return out; }
 
   /**
@@ -244,6 +274,22 @@
     return el("span", { class: "delta " + ch.dir, title: "At last update: " + C.money(prev) }, el("span", { class: "tri", "aria-hidden": "true", text: ch.dir === "up" ? "▲" : "▼" }),
       (ch.dir === "up" ? "Up " : "Down ") + amt(Math.abs(ch.diff)) + " since last update");
   }
+  /**
+   * What moved since the last update that brought new bank days. A click opens what is behind it. Numbers built before 1.8.0
+   * have no such block and keep the chip they had.
+   */
+  function sinceChip(key, now, prev) {
+    var S = DATA.since, W = DATA.since_words;
+    if (S === undefined) return deltaChip(now, prev);
+    if (!S || !isLatest()) return null;
+    // this year's own move, then any other year whose same number moved, each named with its own amount
+    var move = C.sinceMove(S, key, state.year);
+    if (move === null) return null;
+    var same = amt(Math.abs(move)) === amt(0), vals = { amount: amt(Math.abs(move)), date: shortDate(S.from) };
+    var others = C.sinceOthers(S, key, state.year).filter(function (o) { return amt(Math.abs(o.move)) !== amt(0); }).map(function (o) { return fill(o.move > 0 ? W.chip_other_up : W.chip_other_down, { year: o.y, amount: amt(Math.abs(o.move)) }); }).join("");
+    return el("button", { type: "button", class: "delta sincechip" + (same ? "" : move > 0 ? " up" : " down"), "data-since": key, "data-v": move, title: W.title, onclick: function () { state.drill = { since: key }; render(); } },
+      same ? null : el("span", { class: "tri", "aria-hidden": "true", text: move > 0 ? "▲" : "▼" }), fill(same ? W.chip_same : move > 0 ? W.chip_up : W.chip_down, vals) + others);
+  }
   function pacePill(p, short) {
     if (!p || p.status === "no goal") return el("span", { class: "pill plain", text: p && p.budget ? "No budget set" : "No goal set" });
     if (p.status === "no data") return el("span", { class: "pill plain", text: "No data yet" });
@@ -260,7 +306,10 @@
       return el("button", { type: "button", class: o[0] === current ? "on" : null, "aria-pressed": o[0] === current ? "true" : "false", onclick: function () { pick(o[0]); } }, o[1]);
     }));
   }
-  function monthToggle() { return toggle([["y", "Year"], ["m", "By month"]], state.byMonth ? "m" : "y", function (v) { state.byMonth = v === "m"; render(); }); }
+  function monthToggle() {
+    var picks = [["y", "Year"], ["m", "By month"]].concat(hasWindow() ? [["w", PER.rules.words.pick]] : []);
+    return toggle(picks, winOn() ? "w" : state.byMonth ? "m" : "y", function (v) { state.byMonth = v === "m"; state.win = v === "w"; render(); });
+  }
   function monthHead() { return MONTHS.map(function (m) { return th(m, true); }); }
   /** One cell per month. With quiet, a month where nothing happened is left empty instead of showing a column of zeros. */
   function monthCells(arr, quiet) { return arr.map(function (v) { var td = num(v, { blank: false }); if (quiet && v === 0) { td.textContent = ""; td.classList.add("nothing"); } return td; }); }
@@ -298,13 +347,14 @@
   }
 
   // ---------------------------------------------------------------- drill-down
-  function openLines(title, lines, groupBy) {
-    state.drill = { title: title, lines: lines, groupBy: groupBy || "category", picked: null };
+  function openLines(title, lines, groupBy, crumb) {
+    state.drill = { title: title, lines: lines, groupBy: groupBy || "category", picked: null, crumb: crumb || null };
     render();
   }
-  function openMeasure(key) {
-    var lines = yearLines().filter(function (t) { return t.k.indexOf(key) !== -1; });
-    openLines(DATA.labels.measures[key], lines, key === "investment_income" || key === "capital_gain_distributions" ? "account" : "category");
+  var FROM_QUICKEN = "Lines from Quicken";
+  function openMeasure(key, inWindow) {
+    var lines = (inWindow ? winLines() : yearLines()).filter(function (t) { return t.k.indexOf(key) !== -1; });
+    openLines(DATA.labels.measures[key] + (inWindow ? winWord() : ""), lines, key === "investment_income" || key === "capital_gain_distributions" ? "account" : "category", inWindow ? FROM_QUICKEN : null);
   }
   function lineTable(lines, sortId) {
     var sorted = lines.slice().sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
@@ -316,13 +366,14 @@
   function drillPanel() {
     var d = state.drill;
     if (!d) return null;
+    if (d.since) return sincePanel(d.since);
     var keyFn = d.groupBy === "account" ? function (t) { return t.a; } : function (t) { return t.c || "No category"; };
     var groups = C.groupLines(d.lines, keyFn);
     var shown = d.picked === null ? d.lines : d.lines.filter(function (t) { return keyFn(t) === d.picked; });
     var crumbs = el("div", { class: "crumbs" });
     if (d.picked !== null) {
       add(crumbs, el("button", { type: "button", onclick: function () { d.picked = null; render(); } }, "‹ " + d.title));
-    } else add(crumbs, state.year + ", lines from Quicken");
+    } else add(crumbs, d.crumb || state.year + ", lines from Quicken");
     var body;
     if (d.picked === null && groups.length > 1) {
       body = [table(null, [th(d.groupBy === "account" ? "Account" : "Category"), th("Lines", true), th("Amount", true)],
@@ -337,8 +388,9 @@
         el("div", { class: "crumbs", text: "The math, then the lines from Quicken behind it" }), el("h2", { text: d.title })),
       el("div", { class: "scroll" }, d.math, d.lines.length ? [el("h4", { text: plural(d.lines.length, "line", "lines") + " from Quicken" }), lineTable(d.lines, "drill-lines")] : el("p", { class: "note", text: "No Quicken lines are behind this one." })));
     return el("aside", { class: "drill" },
-      el("header", null, el("button", { type: "button", class: "close", onclick: function () { state.drill = null; render(); } }, "Close"), crumbs,
-        el("h2", { text: d.picked === null ? d.title : d.picked }), el("div", { class: "sum", title: exact(total), text: amt(total) })),
+      el("header", null, el("button", { type: "button", class: "close", onclick: function () { state.drill = null; render(); } }, "Close"),
+        el("button", { type: "button", class: "close save", "data-save": "lines", onclick: function () { saveLines(shown, "lines"); } }, "Save as CSV"), crumbs,
+        el("h2", { text: d.picked === null ? d.title : d.picked }), el("div", { class: "sum", "data-v": total, title: exact(total), text: amt(total) })),
       el("div", { class: "scroll" }, body));
   }
 
@@ -392,6 +444,8 @@
   function grid() { var g = el("div", { class: "grid" }); for (var i = 0; i < arguments.length; i++) add(g, arguments[i]); return g; }
   /** A column of a grid, n of 12 wide. */
   function col(n) { var c = el("div", { class: "col s" + n }); for (var i = 1; i < arguments.length; i++) add(c, arguments[i]); return c; }
+  /** A grid whose columns go one under the other on a screen too narrow for them side by side (the budget table needs the room). */
+  function stackNarrow(g, on) { if (on) g.classList.add("stack-narrow"); return g; }
   function signed(cents) { return (cents > 0 && amt(cents) !== amt(0) ? "+" : "") + amt(cents); }
   function shortDate(iso) { return C.usDate(iso).replace(/\/\d{4}$/, ""); }
   function goBtn(text, tab, set) { return el("button", { type: "button", class: "linkbtn golink", onclick: function () { if (set) set(); go(tab); } }, text); }
@@ -460,17 +514,39 @@
     var steps = [{ label: "Pay and other", v: M.net_pay.total + M.other_income.total }, { label: "Rentals", v: M.rental_net.total }, { label: "Net dividends", v: other }, { label: "Spending", v: M.personal.total }, { label: "Home", v: M.holding_costs.total }, { label: "Savings", to: V.savings.total }];
     if (E && E.state === "ok") steps.push({ label: "To come", v: E.to_come }, { label: "At 12/31", to: E.exact, text: "about " + amt(E.about) });
     return [latest ? processStrip() : null,
-      keyRow({ l: DATA.labels.views.savings.label + ", " + state.year + soFar(), v: V.savings.total, side: endText(y), pills: [savingsPill(y, sg), deltaChip(V.savings.total, prevView("savings"))] }, [
+      keyRow({ l: DATA.labels.views.savings.label + ", " + state.year + soFar(), v: V.savings.total, side: endText(y), pills: [savingsPill(y, sg), sinceChip("savings", V.savings.total, prevView("savings")), lastYearNote("views", "savings")] }, [
         !W ? null : tileBox(W.label, amt(W.v), "own " + amt(W.worth) + ", owe " + amt(-W.owed), function () { go("worth"); }, exact(W.v)),
-        tileBox("Personal spending", amt(-M.personal.total), one === null ? "" : amt(one) + " of it one-offs", function () { go("spending"); }, exact(-M.personal.total)),
-        tileBox("Rentals, after mortgages", amt(M.rental_net.total), "before mortgages " + amt(sum(y.rental.before_mortgage)), function () { go("realestate"); }, exact(M.rental_net.total)),
+        tileBox("Personal spending", amt(-M.personal.total), [one === null ? null : el("span", { class: "delta", text: amt(one) + " of it one-offs" }), lastYearNote("measures", "personal", true)], function () { go("spending"); }, exact(-M.personal.total)),
+        tileBox("Rentals, after mortgages", amt(M.rental_net.total), [el("span", { class: "delta", text: "before mortgages " + amt(sum(y.rental.before_mortgage)) }), lastYearNote("measures", "rental_net")], function () { go("realestate"); }, exact(M.rental_net.total)),
         !latest || !DATA.flags ? null : tileBox("To act on", String(acts), asks ? plural(asks, "question", "questions") + " for you" : "nothing to answer", function () { go("actions"); }, null, acts ? "alert" : "")]),
-      row(col(W ? 5 : 7, card(null, null, cardHead("Savings: from pay to year end", goBtn("Open", "savings")), X.steps({ title: "From pay to savings, " + state.year, steps: steps, fmt: amt, height: 224 }))),
+      row(col(W ? 5 : 7, flowCard(y, steps)),
         !W ? null : col(4, card(null, null, cardHead("Net worth by area", goBtn("Open", "worth")), worthRing(W, 176))),
         col(W ? 3 : 5, needsCard(F))),
       row(col(4, spendingCard(y)), col(4, realCard(y)), col(4, latest ? comingCard() : trendCard("overview", "Savings through the year", y, { series: [{ name: "Savings", color: X.colors.blue, values: V.savings.months }], goal: sg.goal.cents }))),
       latest ? insightCards() : null
     ];
+  }
+  /**
+   * The Overview's main graph. With two years loaded it has a pick: the year from pay to year end, or a bar for each of the
+   * last 12 months. A click on a bar opens that month's lines.
+   */
+  function flowCard(y, steps) {
+    var flow = function () { return X.steps({ title: "From pay to savings, " + state.year, steps: steps, fmt: amt, height: 224 }); };
+    if (!hasWindow()) return card(null, null, cardHead("Savings: from pay to year end", goBtn("Open", "savings")), flow());
+    var words = PER.rules.words, pick = state.card12 || C.opensOn(PER, y.through);
+    var head = cardHead(pick === "last12" ? words.pick : "Savings", [toggle([["year", words.year_pick], ["last12", words.pick]], pick, function (v) { state.card12 = v; render(); }), goBtn("Open", "savings")]);
+    head.setAttribute("data-card12", pick);
+    if (pick !== "last12") return named("flow", card(null, null, head, flow()));
+    var keys = words.measures, key = keys.some(function (k) { return k[0] === state.cardKey; }) ? state.cardKey : keys[0][0], name = keys.filter(function (k) { return k[0] === key; })[0][1];
+    var isView = !!WIN.views[key], src = (isView ? WIN.views : WIN.measures)[key], spent = key === "personal", parts = isView ? y.views[key].parts : [key];
+    function mine(t) { return parts.some(function (k) { return t.k.indexOf(k) !== -1; }); }
+    var graph = X.chart({ kind: "columns", labels: WIN.months.map(function (m) { return MONTHS[Number(m.slice(5, 7)) - 1]; }), titles: WIN.months.map(function (m, i) { return C.monthTitle(m) + (WIN.part_day && i === WIN.months.length - 1 ? " (through " + shortDate(WIN.to) + ")" : ""); }),
+      upto: WIN.months.length, fmt: amt, title: name + winWord(), height: 190 - (window.innerHeight < 860 ? 30 : 0),
+      series: [{ name: spent ? "Spent" : name, color: spent ? X.colors.orange : X.colors.blue, signed: !spent, values: spent ? C.flip(src.months) : src.months }],
+      open: function (j) { openLines(name + ", " + C.monthTitle(WIN.months[j]), winLines(mine, j), "category", FROM_QUICKEN); } });
+    graph.setAttribute("data-values", src.months.join(","));
+    return named("flow", card(null, null, head, el("div", { class: "bar winbar" }, toggle(keys, key, function (v) { state.cardKey = v; render(); }), el("span", { class: "spacer" }),
+      el("span", { class: "delta", "data-win-total": src.total, title: exact(spent ? -src.total : src.total), text: "12 months to " + shortDate(WIN.to) + ": " + amt(spent ? -src.total : src.total) })), graph));
   }
   function blockOf(B, key) { return B.blocks.filter(function (b) { return b.key === key; })[0]; }
   /** What to act on first, and the one change worth the most. */
@@ -502,10 +578,16 @@
     if (!D) return null;
     var list = D.items.map(function (x) { return { d: x.d, l: x.l, v: x.v, late: x.late }; }).concat(D.renewals.map(function (x) { return { d: x.d, l: x.l, v: x.v, late: x.late, sub: true }; }));
     list.sort(function (a, b) { return (b.late ? 1 : 0) - (a.late ? 1 : 0) || (a.d < b.d ? -1 : a.d > b.d ? 1 : 0); });
-    var open = !!state.open.coming, some = open ? list : list.slice(0, 6);
-    return card(null, null, cardHead("Coming up", el("span", { class: "tag estimate", title: "Not in Quicken yet as of " + C.usDate(DATA.meta.export_last_date) + ".", text: "Estimate" })), !list.length ? el("p", { class: "note", text: "Nothing in the next weeks." }) : table("tight coming", [], some.map(function (x) {
-      return el("tr", null, el("td", { class: "date", "data-s": x.d, text: shortDate(x.d) }), el("td", null, x.l, x.late ? el("span", { class: "pill bad", text: "late" }) : x.sub ? el("span", { class: "pill plain", text: "renews" }) : null), num(x.v));
-    })), list.length > 6 ? el("button", { type: "button", class: "linkbtn", "data-more": "coming", onclick: function () { state.open.coming = !open; render(); } }, open ? "Show fewer" : "Show all " + list.length + ", to " + shortDate(D.to)) : null);
+    // what is dated before today and is not in Quicken should have posted by now: it is listed first, under its own heading
+    var today = todayIso(), parts = C.splitDue(list, today);
+    // shut, the card has six rows, or five under two headings: each list gets its share, so a long list of what should have posted never hides what is coming
+    var open = !!state.open.coming, room = parts.before.length && parts.coming.length ? 5 : 6, share = C.dueShown(parts.before.length, parts.coming.length, room), early = open ? parts.before : parts.before.slice(0, share.before), later = open ? parts.coming : parts.coming.slice(0, share.coming);
+    function rowOf(x) {
+      return el("tr", { "data-due": x.d < today ? "before" : "coming" }, el("td", { class: "date", "data-s": x.d, text: shortDate(x.d) }), el("td", null, x.l, x.late ? el("span", { class: "pill bad", text: "late" }) : x.sub ? el("span", { class: "pill plain", text: "renews" }) : null), num(x.v));
+    }
+    function head(text, shown, of) { return el("tr", { class: "fixed duehead" }, el("td", { colspan: "3" }, text, shown < of ? el("span", { class: "hint", "data-cut": of, text: shown + " of " + of }) : null)); }
+    var rows = !early.length ? later.map(rowOf) : [head("Should have posted by " + shortDate(C.addDays(today, -1)), early.length, parts.before.length), early.map(rowOf), later.length ? [head("Coming up", later.length, parts.coming.length), later.map(rowOf)] : null];
+    return card(null, null, cardHead("Coming up", el("span", { class: "tag estimate", title: "Not in Quicken yet as of " + C.usDate(DATA.meta.export_last_date) + ".", text: "Estimate" })), !list.length ? el("p", { class: "note", text: "Nothing in the next weeks." }) : table("tight coming", [], rows), open || list.length > early.length + later.length ? el("button", { type: "button", class: "linkbtn", "data-more": "coming", onclick: function () { state.open.coming = !open; render(); } }, open ? "Show fewer" : "Show all " + list.length + ", to " + shortDate(D.to)) : null);
   }
 
   // ---------------------------------------------------------------- net worth
@@ -649,20 +731,21 @@
     if (!y) return state.year === DATA.plan.year && headingFor(state.year).total !== null ? savingsAhead(state.year) : noData("Savings");
     var V = y.views, M = y.measures, L = DATA.labels.views, income = incomeOf(M), rate = income > 0 ? V.savings.total / income : null, all = yearLines();
     var E = estimate(y), ok = !!(E && E.state === "ok"), P = planOf(state.year), g = goalLine("savings", "Savings", V.savings.total, state.year);
+    var byMonths = state.byMonth || winOn();          // a table of months takes the full width, as on Spending
     var target = g.goal.cents, off = ok && target !== null ? C.aboutCents(E.about - target) : null, record = (y.year_end && y.year_end.record) || [];
-    return [keyRow({ l: L.savings.label + ", " + state.year + soFar(), v: V.savings.total, side: null, pills: [savingsPill(y, g), deltaChip(V.savings.total, prevView("savings"))] }, [
+    return [keyRow({ l: L.savings.label + ", " + state.year + soFar(), v: V.savings.total, side: null, pills: [savingsPill(y, g), sinceChip("savings", V.savings.total, prevView("savings")), lastYearNote("views", "savings")] }, [
         !E ? null : ok ? tileBox("Estimate at year end", "about " + amt(E.about), signed(E.to_come) + " still to come", null, exact(E.exact), "strong") : tileBox("Estimate at year end", "from " + shortDate(E.from), "once six months are complete", null, null),
         tileBox(g.goal.source === "plan" ? "Your plan" : "Your goal", target === null ? "not set" : amt(target), target === null ? "set it on Goals" : off === null ? "" : off < 0 ? amt(-off) + " short of it" : off ? amt(off) + " past it" : "on it", function () { state.goalYear = state.year; go("goals"); }, exact(target)),
         tileBox("Money that came in", amt(income), "after mortgages at the rentals", null, exact(income)), tileBox("Kept", C.percent(rate), "of what came in", null, null)]),
-      grid(col(8, pmCard(y, E, P, all), trendCard("savings", "Savings through the year", y, { series: [{ name: "Savings", color: X.colors.blue, values: V.savings.months }], goal: target, goalWord: g.goal.source === "plan" ? "Plan" : "Goal", height: 230 }),
-        card(null, null, el("div", { class: "bar" }, el("h3", { text: "How savings is built, line by line" }), el("span", { class: "spacer" }), monthToggle()), buildTable("savings", y, V.before_development.parts.map(function (k) { return ["measure", k]; }).concat([["view", "before_development"], ["measure", "holding_costs"], ["view", "savings"]])), fold("savings:what", "What counts", function () { return para(fullLine(L.savings)); }))),
-        col(4, noteCard(), waitingCard(y, E), totalsCard(y, all), recordCard(record)))];
+      grid(col(byMonths ? 12 : 8, pmCard(y, E, P, all), trendCard("savings", "Savings through the year", y, { series: [{ name: "Savings", color: X.colors.blue, values: V.savings.months }], goal: target, goalWord: g.goal.source === "plan" ? "Plan" : "Goal", height: 230 }),
+        named("build", card(null, null, el("div", { class: "bar" }, el("h3", { text: "How savings is built, line by line" }), el("span", { class: "spacer" }), monthToggle()), buildTable("savings", y, V.before_development.parts.map(function (k) { return ["measure", k]; }).concat([["view", "before_development"], ["measure", "holding_costs"], ["view", "savings"]])), fold("savings:what", "What counts", function () { return para(fullLine(L.savings)); })))),
+        col(byMonths ? 12 : 4, noteCard(), waitingCard(y, E), totalsCard(y, all), recordCard(record)))];
   }
   var SHORT = { net_pay: "Pay", "plan:other_income": "Other", rental_net: "Rentals", investment_income: "Dividends", "plan:fees": "Fees", "plan:home": "Home", personal: "Spending" };
   /** Savings for the year being planned, before it has any lines: the plan from Goals beside what the year comes to if nothing changes. */
   function savingsAhead(year) {
     var P = planOf(year), F = headingFor(year), before = String(parseInt(year, 10) - 1), last = DATA.years[before], E = estimate(last), gap = P.planned === null ? null : F.total - P.planned, rows = [];
-    function off(end, plan) { return plan === null ? el("td", { class: "num quiet", text: "" }) : el("td", { class: "num " + (end - plan < 0 && amt(end - plan) !== amt(0) ? "under" : "over"), "data-v": end - plan, title: exact(end - plan), text: signed(end - plan) }); }
+    function off(end, plan) { return plan === null ? el("td", { class: "num quiet", text: "" }) : el("td", { class: "num " + (end - plan < 0 && amt(end - plan) !== amt(0) ? "under" : "over"), "data-v": end - plan, "data-m": "1", title: exact(end - plan), text: signed(end - plan) }); }
     P.lines.forEach(function (l) {
       var f = F.by[l.key], id = "ahead:" + l.key, open = !!state.open[id], o = opener(function () { state.open[id] = !open; render(); });
       o.class = "click" + (open ? " opened" : ""); o["data-line"] = l.key;
@@ -686,27 +769,27 @@
     if (ok && E.lines) E.lines.forEach(function (l) { by[l.key] = l; });
     var detail = ok && !!E.lines, width = 2 + (planned ? 1 : 0) + (detail ? 2 : 0) + (planned ? 1 : 0);
     function blank(n) { var out = []; for (var i = 0; i < n; i++) out.push(el("td")); return out; }
-    function variance(end, plan) { return plan === null ? el("td", { class: "num quiet", text: P.any ? "" : "\u2013" }) : el("td", { class: "num " + (end - plan < 0 && amt(end - plan) !== amt(0) ? "under" : "over"), "data-v": end - plan, title: exact(end - plan), text: signed(end - plan) }); }
+    function variance(end, plan) { return plan === null ? el("td", { class: "num quiet", text: P.any ? "" : "\u2013" }) : el("td", { class: "num " + (end - plan < 0 && amt(end - plan) !== amt(0) ? "under" : "over"), "data-v": end - plan, "data-m": "1", title: exact(end - plan), text: signed(end - plan) }); }
     P.lines.forEach(function (l) {
       var e = by[l.key], id = "pm:" + l.key, open = !!state.open[id], end = e ? e.end : l.booked, o = opener(function () { state.open[id] = !open; render(); });
       o.class = "click" + (open ? " opened" : ""); o["data-line"] = l.key;
       var mine = all.filter(function (t) { return l.measures.some(function (m) { return t.k.indexOf(m) !== -1; }); });
       var late = e && e.items.some(function (i) { return i.late; });
       rows.push(el("tr", o, el("td", null, caret(open), l.l, late ? el("span", { class: "pill bad", text: "late bill" }) : null, e && e.added.length ? el("span", { class: "tag typed", text: "with waiting money" }) : null), planned ? l.plan === null ? el("td", { class: "num quiet", text: P.any ? "not set" : "\u2013" }) : num(l.plan) : null, num(l.booked),
-        detail ? [e && e.to_come ? el("td", { class: "num to-come", "data-v": e.to_come, title: exact(e.to_come), text: signed(e.to_come) }) : el("td", { class: "num quiet", text: "" }), el("td", { class: "num end", "data-v": end, title: exact(end), text: amt(end) })] : null, planned ? variance(end, l.plan) : null));
+        detail ? [e && e.to_come ? el("td", { class: "num to-come", "data-v": e.to_come, "data-m": "1", title: exact(e.to_come), text: signed(e.to_come) }) : el("td", { class: "num quiet", text: "" }), el("td", { class: "num end", "data-v": end, "data-m": "1", title: exact(end), text: amt(end) })] : null, planned ? variance(end, l.plan) : null));
       if (!open) return;
       if (e) {
         rows.push(el("tr", { class: "child why" }, el("td", { colspan: String(width) }, tagPillSafe("estimate"), e.basis)));
-        e.items.forEach(function (i) { rows.push(el("tr", { class: "child" }, el("td", null, C.mathLabel(i, amt), el("span", { class: "hint", text: i.how }), i.late ? el("span", { class: "pill bad", text: "late" }) : null), planned ? el("td") : null, el("td"), el("td", { class: "num to-come", title: exact(i.v), text: signed(i.v) }), el("td"), planned ? el("td") : null)); });
-        e.added.forEach(function (x) { rows.push(el("tr", { class: "child" }, el("td", null, x.l, el("span", { class: "hint", text: "you switched it on" })), planned ? el("td") : null, el("td"), el("td", { class: "num to-come", title: exact(x.v), text: signed(x.v) }), el("td"), planned ? el("td") : null)); });
-        if (e.parts) e.parts.forEach(function (p) { rows.push(el("tr", { class: "child part" }, el("td", { text: p.l }), planned ? el("td") : null, num(p.actual), el("td", { class: "num", text: p.to_come ? signed(p.to_come) : "" }), num(p.actual + p.to_come), planned ? el("td") : null)); });
+        e.items.forEach(function (i) { rows.push(el("tr", { class: "child" }, el("td", null, C.mathLabel(i, amt), el("span", { class: "hint", text: i.how }), i.late ? el("span", { class: "pill bad", text: "late" }) : null), planned ? el("td") : null, el("td"), el("td", { class: "num to-come", "data-v": i.v, "data-m": "1", title: exact(i.v), text: signed(i.v) }), el("td"), planned ? el("td") : null)); });
+        e.added.forEach(function (x) { rows.push(el("tr", { class: "child" }, el("td", null, x.l, el("span", { class: "hint", text: "you switched it on" })), planned ? el("td") : null, el("td"), el("td", { class: "num to-come", "data-v": x.v, "data-m": "1", title: exact(x.v), text: signed(x.v) }), el("td"), planned ? el("td") : null)); });
+        if (e.parts) e.parts.forEach(function (p) { rows.push(el("tr", { class: "child part" }, el("td", { text: p.l }), planned ? el("td") : null, num(p.actual), p.to_come ? el("td", { class: "num", "data-v": p.to_come, "data-m": "1", title: exact(p.to_come), text: signed(p.to_come) }) : el("td", { class: "num", text: "" }), num(p.actual + p.to_come), planned ? el("td") : null)); });
       }
       rows.push(el("tr", { class: "child" }, el("td", { colspan: String(width) }, el("button", { type: "button", class: "linkbtn", onclick: function (ev) { ev.stopPropagation(); openLines(l.l, mine, "category"); } }, "See the " + plural(mine.length, "line", "lines") + " behind it"))));
     });
     if (P.big && planned) rows.push(el("tr", null, el("td", null, el("span", { class: "caret" }), "Big purchases planned"), num(-P.big), el("td", { class: "num quiet", text: "in the lines above" }), detail ? blank(2) : null, el("td")));
     var total = y.views.savings.total, end = ok ? E.exact : total;
     rows.push(el("tr", { class: "total grand" }, el("td", null, el("span", { class: "caret" }), DATA.labels.views.savings.label), planned ? P.planned === null ? el("td", { class: "num quiet", text: P.any ? P.set + " of " + P.lines.length + " set" : "\u2013" }) : num(P.planned) : null, num(total),
-      detail ? [el("td", { class: "num", "data-v": E.to_come, title: exact(E.to_come), text: signed(E.to_come) }), el("td", { class: "num", "data-v": E.exact, title: exact(E.exact), text: amt(E.exact) })] : null, planned ? variance(end, P.planned) : null));
+      detail ? [el("td", { class: "num", "data-v": E.to_come, "data-m": "1", title: exact(E.to_come), text: signed(E.to_come) }), el("td", { class: "num", "data-v": E.exact, "data-m": "1", title: exact(E.exact), text: amt(E.exact) })] : null, planned ? variance(end, P.planned) : null));
     var head = [th(""), planned ? th("Plan", true) : null, th("Actual to date", true), detail ? [th("Still to come", true), th("Estimate at year end", true)] : null, planned ? th("Against plan", true) : null];
     return card(null, null, cardHead("Where " + state.year + (E ? " is heading" : " ended"), goBtn(P.any ? "Change the plan" : "Add a plan for " + state.year, "goals", function () { state.goalYear = state.year; })), table("statement pm", head, rows),
       !ok || detail ? null : table("tight", [th("Still to come"), th("", true)], (y.year_end.parts || []).map(function (p) { return el("tr", { "data-part": p.key }, el("td", { text: p.l }), num(p.v)); }).concat([el("tr", { class: "total" }, el("td", { text: "Estimated savings at 12/31" }), el("td", { class: "num", text: "about " + amt(E.about) }))])),
@@ -732,7 +815,7 @@
   function recordCard(record) {
     if (!record.length) return null;
     var big = record.reduce(function (a, r) { return Math.max(a, Math.abs(r.off)); }, 1);
-    return card(null, null, cardHead("How close this gets"), table("bars tight record", [th("Guess made on"), th(""), th("The guess was", true)], record.map(function (r) { return el("tr", null, dateTd(r.asof), barTd(0, Math.abs(r.off), 0, big, "sum"), el("td", { class: "num", "data-v": r.off, title: exact(r.off), text: amt(Math.abs(r.off)) + (r.off < 0 ? " too low" : " too high") })); })), fold("end:record", "What this tests", function () { return para("The same estimate, made on those days with only the lines on file then, against what the rest of that month really did."); }));
+    return card(null, null, cardHead("How close this gets"), table("bars tight record", [th("Guess made on"), th(""), th("The guess was", true)], record.map(function (r) { return el("tr", null, dateTd(r.asof), barTd(0, Math.abs(r.off), 0, big, "sum"), el("td", { class: "num", "data-v": r.off, "data-m": "1", title: exact(r.off), text: amt(Math.abs(r.off)) + (r.off < 0 ? " too low" : " too high") })); })), fold("end:record", "What this tests", function () { return para("The same estimate, made on those days with only the lines on file then, against what the rest of that month really did."); }));
   }
   /** The second number and the other totals, under the savings statement. */
   function totalsCard(y, all) {
@@ -788,7 +871,8 @@
   /** Rows that build up to a total: each line starts where the one before it ended. */
   function buildTable(id, y, plan, note) {
     // plan: [["measure", key] | ["view", key] | ["missing", label]]
-    var V = y.views, M = y.measures, L = DATA.labels, running = 0, lo = 0, hi = 0, steps = [];
+    var win = winOn(), wide = state.byMonth || win;
+    var V = win ? WIN.views : y.views, M = win ? WIN.measures : y.measures, L = DATA.labels, running = 0, lo = 0, hi = 0, steps = [];
     plan.forEach(function (p) {
       if (p[0] === "measure") { steps.push({ p: p, from: running, to: running + M[p[1]].total }); running += M[p[1]].total; }
       else if (p[0] === "view") { steps.push({ p: p, from: 0, to: V[p[1]].total }); running = V[p[1]].total; }
@@ -797,13 +881,13 @@
     });
     var rows = steps.map(function (st) {
       var p = st.p;
-      if (p[0] === "measure") return el("tr", { class: "click", onclick: function () { openMeasure(p[1]); } }, el("td", null, L.measures[p[1]], more()),
-        state.byMonth ? monthCells(M[p[1]].months, true) : barTd(st.from, st.to, lo, hi), num(M[p[1]].total));
-      if (p[0] === "view") return el("tr", { class: "total" }, el("td", { text: L.views[p[1]].label }), state.byMonth ? monthCells(V[p[1]].months) : barTd(st.from, st.to, lo, hi, "sum"), num(V[p[1]].total));
-      return el("tr", null, el("td", { text: p[1] }), state.byMonth ? el("td", { colspan: "12" }) : el("td"), el("td", { class: "num missing", text: "not on file" }));
+      if (p[0] === "measure") return el("tr", { class: "click", "data-row": p[1], onclick: function () { openMeasure(p[1], win); } }, el("td", null, L.measures[p[1]], more()),
+        wide ? monthCells(M[p[1]].months, true) : barTd(st.from, st.to, lo, hi), num(M[p[1]].total));
+      if (p[0] === "view") return el("tr", { class: "total", "data-row": p[1] }, el("td", { text: L.views[p[1]].label }), wide ? monthCells(V[p[1]].months) : barTd(st.from, st.to, lo, hi, "sum"), num(V[p[1]].total));
+      return el("tr", null, el("td", { text: p[1] }), wide ? el("td", { colspan: "12" }) : el("td"), el("td", { class: "num missing", text: "not on file" }));
     });
-    return [table(state.byMonth ? "months" : "bars build", [th("Line")].concat(state.byMonth ? monthHead() : [th("")], [th(state.byMonth ? "Year" : "Amount", true, "amount")]), rows),
-      state.byMonth ? null : swatches([["in", "Money in"], ["out", "Money out"], ["sum", "Where it stands"]]), note ? el("p", { class: "note", text: note }) : null];
+    return [table(wide ? "months" : "bars build", [th("Line")].concat(win ? winHead() : state.byMonth ? monthHead() : [th("")], [th(win ? "12 months" : state.byMonth ? "Year" : "Amount", true, "amount")]), rows),
+      wide ? null : swatches([["in", "Money in"], ["out", "Money out"], ["sum", "Where it stands"]]), note ? el("p", { class: "note", text: note }) : null];
   }
 
   // ---------------------------------------------------------------- spending
@@ -827,11 +911,11 @@
     var O = DATA.outline, bills = [];
     groups.forEach(function (g) { g.rows.forEach(function (r) {
       var ix = keep ? r.ix.filter(function (i) { return keep(DATA.tx[i]); }) : r.ix;
-      if (ix.length) bills.push({ l: r.l, how: O.rules.how[r.how], usual: usualText(r), high: r.high, stopped: r.stopped, ix: ix, paid: -C.sumLines(linesOf(ix)) });
+      if (ix.length) bills.push({ l: r.l, how: O.rules.how[r.how], usual: usualText(r), one: r.low === r.high && !r.by_month ? r.low : null, high: r.high, stopped: r.stopped, ix: ix, paid: -C.sumLines(linesOf(ix)) });
     }); });
     bills.sort(function (a, b) { return b.paid - a.paid; });
     return table("tight bills", [th("What"), th("How often"), th("Usual amount", true), th("Paid in " + state.year, true)], shortList(id, bills, 8, function (r) {
-      return lineRow([el("td", null, r.l, more(), r.stopped ? el("span", { class: "pill plain", text: "stopped" }) : null), el("td", { text: r.how }), el("td", { class: "num", text: r.usual }), num(r.paid)], r.l, linesOf(r.ix));
+      return lineRow([el("td", null, r.l, more(), r.stopped ? el("span", { class: "pill plain", text: "stopped" }) : null), el("td", { text: r.how }), r.one === null ? el("td", { class: "num", text: r.usual }) : num(r.one), num(r.paid)], r.l, linesOf(r.ix));
     }, "Smaller ones, {n}").concat([el("tr", { class: "total" }, el("td", { colspan: "3", text: label }), num(total === null ? sum(bills.map(function (b) { return b.paid; })) : total))]));
   }
   function payeeRows(list, B) {
@@ -847,14 +931,15 @@
     if (!y) return noData("Spending");
     var total = y.measures.personal.total, B = y.blocks, O = DATA.outline && DATA.outline.years[state.year], latest = isLatest(), SUB = latest ? DATA.subscriptions : null;
     var lines = yearLines().filter(function (t) { return t.b === "personal"; });
-    var g = goalLine("personal", "Personal spending", total, state.year);
+    var g = personalLine(y, total);
     var blocks = !B ? null : B.blocks.map(function (b) {
       var foot = b.key === "subs" && SUB ? amt(SUB.month) + " a month active now" : b.key === "every" ? C.percent(b.v / B.total, 0) + " of the total" : b.key === "one" ? B.floor ? amt(B.floor) + " or more" : "" : "taken off the total";
       var t = tileBox(b.label, amt(b.v), foot, function () { openLines(b.label, linesOf(b.ix), "category"); }, exact(b.v), "block " + b.key);
       t.setAttribute("data-block", b.key); return t;
     });
-    return [keyRow({ l: "Personal spending, " + state.year + soFar(), v: -total, pills: [g.goal.cents === null ? null : pacePill(g.pace)] }, blocks),
-      grid(col(state.byMonth ? 12 : 8, byCategory(y, lines, total)), col(state.byMonth ? 12 : 4, trendCard("spending", "By month", y, { series: [{ name: "Spent", color: X.colors.orange, values: C.flip(y.measures.personal.months) }], goal: g.goal.cents === null ? null : -g.goal.cents, goalWord: "Budget", first: "month", heights: true, height: 220 }), onesCard(B), billsCard(B, O), paidBackCard(B))),
+    var wide = state.byMonth || winOn();
+    return [keyRow({ l: "Personal spending, " + state.year + soFar(), v: -total, side: leftSide(g, total, y), pills: [g.goal.cents === null ? null : pacePill(g.pace), lastYearNote("measures", "personal", true)] }, blocks),
+      stackNarrow(grid(col(wide ? 12 : 8, byCategory(y, lines, total, g)), col(wide ? 12 : 4, trendCard("spending", "By month", y, { series: [{ name: "Spent", color: X.colors.orange, values: C.flip(y.measures.personal.months) }], goal: g.goal.cents === null ? null : -g.goal.cents, goalWord: "Budget", first: "month", heights: true, height: 220 }), onesCard(B), billsCard(B, O), paidBackCard(B))), !wide && budgetLines(y).some(function (b) { return b.gl.goal.cents !== null; })),
       subsCard(SUB, B, O),
       payeesCard(B), unsureCard(B)];
   }
@@ -917,37 +1002,113 @@
     return !unsure.length ? null : card(null, null, fold("payees:unsure", "Payees I am not sure about, " + unsure.length, function () { return table("tight payees", payeeHead(), payeeRows(unsure, B), "payees-unsure"); }));
   }
   /** Spending by category: what is usual, what was a one-off, and the budget once there is one. */
-  function byCategory(y, lines, total) {
-    var rows = [], budgets = {}, anyBudget = false, one = (y.blocks && y.blocks.one_by_category) || {}, split = Object.keys(one).length > 0;
-    y.spending.forEach(function (s) { var gl = goalLine("spend:" + s.name, s.name, s.total, state.year); budgets[s.name] = gl; if (gl.goal.cents !== null) anyBudget = true; });
-    var big = y.spending.reduce(function (a, s) { var bc = budgets[s.name].goal.cents; return Math.max(a, Math.abs(s.total), anyBudget && bc !== null ? Math.abs(bc) : 0); }, 1);
-    function bar(s, mark) {
-      var out = one[s.name] || 0, usual = Math.max(0, -s.total - out);
-      if (s.total > 0 || !out) return barTd(0, Math.abs(s.total), 0, big, s.total > 0 ? "in" : "out", mark);
-      return el("td", { class: "barcell" }, el("div", { class: "track" }, usual ? el("div", { class: "fill out", style: "left:0;width:" + pct(usual / big) }) : null, el("div", { class: "fill oneoff up", style: "left:calc(" + pct(usual / big) + (usual ? " + 2px" : "") + ");width:" + pct(Math.min(out, -s.total) / big) }), mark === null || mark === undefined ? null : el("div", { class: "bmark", title: "Budget for the year", style: "left:" + pct(mark / big) })));
+  /** Every spending category of the year shown, and every category that has a budget, also before anything is spent in it. */
+  function budgetLines(y) {
+    var list = y.spending.slice(), have = {}, names = {}, zeros = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    list.forEach(function (s) { have[s.name] = true; });
+    [defaultsFor(state.year), store.goals[state.year]].forEach(function (d) { Object.keys(d || {}).forEach(function (k) { if (k.indexOf("spend:") === 0) names[k.slice(6)] = true; }); });
+    Object.keys(names).sort().forEach(function (n) { if (!have[n] && goalLine("spend:" + n, n, 0, state.year).goal.cents !== null) list.push({ name: n, total: 0, months: zeros, cats: [], unspent: true }); });
+    return list.map(function (s) {
+      var gl = goalLine("spend:" + s.name, s.name, s.total, state.year), lump = C.lumpyOf(y.lumpy, s.name, oneOffsOut(state.year), gl.goal.source === "typed");
+      return { s: s, gl: gl, row: C.budgetRow(gl.goal.cents, s.total, gl.fraction, DATA.goal_rules.flag, lump) };
+    });
+  }
+  /** Personal spending against its goal. A lumpy category counts as planned whenever it is paid, up to its budget. */
+  function personalLine(y, total) {
+    var g = goalLine("personal", "Personal spending", total, state.year);
+    var lumpy = budgetLines(y).filter(function (b) { return b.row.kind === "lumpy"; }).map(function (b) { return { budget: b.gl.goal.cents, spent: b.s.total }; });
+    if (!lumpy.length) return g;
+    var p = C.paceWithLumpy(g.goal.cents, total, g.fraction, DATA.goal_rules.flag, lumpy);
+    p.spend = g.pace.spend; p.budget = g.pace.budget; p.past = g.pace.past;
+    g.pace = p;
+    return g;
+  }
+  function leftSide(g, total, y) {
+    var left = g.goal.cents === null ? null : C.leftOfBudget(g.goal.cents, total, y.through);
+    if (!left || left.left < 0) return null;
+    return el("span", { "data-left": left.left, title: left.a_month === null ? null : "The rest of this month is not counted" }, "Left of the budget " + amt(left.left),
+      left.a_month === null ? null : el("span", { class: "side-more", "data-a-month": left.a_month, text: amt(left.a_month) + " a month for the " + plural(left.months, "month", "months") + " left" }));
+  }
+  function byCategory(y, lines, total, g) {
+    var win = winOn(), wide = state.byMonth || win, src = win ? WIN.spending : null;
+    var rows = [], one = (y.blocks && y.blocks.one_by_category) || {}, split = Object.keys(one).length > 0;
+    var B = win ? [] : budgetLines(y), anyBudget = B.some(function (b) { return b.gl.goal.cents !== null; });
+    var all = win ? winLines(function (t) { return t.b === "personal"; }) : lines;
+    var big = B.reduce(function (a, b) { var bc = b.gl.goal.cents; return Math.max(a, Math.abs(b.s.total), anyBudget && bc !== null ? Math.abs(bc) : 0); }, 1);
+    /** The bar is as long as the budget and filled with what is spent. An everyday category has a tick where the year says it should be by now. */
+    function bar(s, br, budget) {
+      if (br.kind === "in") return el("td", { class: "barcell" });
+      var out = one[s.name] || 0, usual = s.total > 0 ? 0 : Math.max(0, -s.total - (out > 0 ? out : 0)), kids = [];
+      if (anyBudget && budget !== null && budget < 0) kids.push(el("div", { class: "budget", title: "Budget for the year: " + amt(-budget), style: "left:0;width:" + pct(-budget / big) }));
+      if (s.total > 0) kids.push(el("div", { class: "fill in up", style: "left:0;width:" + pct(s.total / big) }));
+      else if (!out || out < 0) { if (s.total) kids.push(el("div", { class: "fill out up", style: "left:0;width:" + pct(-s.total / big) })); }
+      else kids.push(usual ? el("div", { class: "fill out", style: "left:0;width:" + pct(usual / big) }) : null, el("div", { class: "fill oneoff up", style: "left:calc(" + pct(usual / big) + (usual ? " + 2px" : "") + ");width:" + pct(Math.min(out, -s.total) / big) }));
+      if (br.kind === "everyday" && br.tick !== null) kids.push(el("div", { class: "tick", "data-tick": br.tick, title: "Expected so far: " + amt(-br.pace.expected), style: "left:" + pct(br.tick * -budget / big) }));
+      return el("td", { class: "barcell" }, el("div", { class: "track" }, kids));
     }
-    y.spending.forEach(function (s) {
-      var open = state.open["spend:" + s.name], gl = budgets[s.name], bg = gl.goal, out = one[s.name] || 0;
-      rows.push(el("tr", { class: "click" + (open ? " opened" : ""), "data-cat": s.name, onclick: function () { state.open["spend:" + s.name] = !open; render(); } },
+    function overCell(left) { return left < 0 ? el("td", { class: "num over", "data-v": left, "data-m": "1", title: exact(-left), text: "over by " + amt(-left) }) : num(left); }
+    function leftCell(br) {
+      // not judged (no budget, or a budget that is money in): the plain amount, so the column still adds up to the total row
+      if (br.kind !== "lumpy" && br.kind !== "everyday") return br.left === null || br.left === undefined ? el("td") : num(br.left);
+      return overCell(br.left);
+    }
+    function pillCell(b) {
+      var br = b.row;
+      if (br.kind === "everyday") return paceCell(b.gl.pace, true);
+      if (br.kind !== "lumpy") return el("td");
+      return el("td", { "data-v": br.over === null ? 0 : br.left }, el("span", { class: "pill " + (br.over === null ? "plain" : "bad"), "data-lumpy": b.s.name, title: br.months.length ? "Mostly " + monthNames(br.months) + " last year" : null, text: br.over === null ? "as planned" : "over by " + amt(br.over) }));
+    }
+    function catLines(cat) { return all.filter(function (t) { return (t.c || "No category") === cat; }); }
+    // with budgets showing, the small categories fold into one row, as on Goals: a budget and a spend under the small amount, and not over
+    var smallCents = (DATA.plan && DATA.plan.small_category_cents) || 0, list = win ? src.map(function (s) { return { s: s }; }) : B;
+    var smalls = wide || !anyBudget ? [] : list.filter(function (b) { return C.smallBudgetLine(b.gl.goal.cents, b.s.total, b.row.over, smallCents); });
+    if (smalls.length < 2) smalls = [];
+    var foldOpen = !!state.open["spend:small"];
+    function addRow(b, folded) {
+      var s = b.s, open = state.open["spend:" + s.name], bg = b.gl ? b.gl.goal : null, out = one[s.name] || 0;
+      rows.push(el("tr", { class: "click" + (folded ? " child smallcat" : "") + (open ? " opened" : ""), "data-cat": s.name, onclick: function () { state.open["spend:" + s.name] = !open; render(); } },
         el("td", { "data-s": s.name }, caret(open), s.name),
-        state.byMonth ? monthCells(s.months, true) : [bar(s, anyBudget && bg.cents !== null ? Math.abs(bg.cents) : null),
+        wide ? monthCells(s.months, true) : [bar(s, b.row, bg.cents),
           !split ? null : [num(s.total + out), out ? num(-out) : el("td", { class: "num nothing", "data-v": 0, text: "" })],
           anyBudget ? null : cnt(total && s.total < 0 ? Math.round(s.total / total * 10000) : 0, total && s.total < 0 ? s.total / total < 0.005 ? "under 1%" : C.percent(s.total / total, 0) : ""),      // a category that is money in has no share of spending
-          !anyBudget ? null : bg.cents === null ? el("td", { class: "num quiet", text: "none" }) : num(bg.cents), !anyBudget ? null : bg.cents === null ? el("td") : paceCell(gl.pace, true)], num(s.total)));
+          !anyBudget ? null : bg.cents === null ? [el("td", { class: "num quiet", text: "none" }), leftCell(b.row), el("td")] : [num(bg.cents), leftCell(b.row), pillCell(b)]], num(s.total)));
       if (open) s.cats.forEach(function (c) {
         var short = c.cat.indexOf(s.name + ":") === 0 ? c.cat.slice(s.name.length + 1) : c.cat === s.name ? "No finer category" : c.cat;
-        rows.push(el("tr", { class: "click child", onclick: function () {
-          openLines(c.cat, lines.filter(function (t) { return (t.c || "No category") === c.cat; }), "category");
-        } }, el("td", { title: c.cat }, short, more()), state.byMonth ? monthCells(monthsOf(lines.filter(function (t) { return (t.c || "No category") === c.cat; })), true)
-          : [barTd(0, Math.abs(c.total), 0, big, c.total > 0 ? "in faint" : "out faint"), split ? [el("td"), el("td")] : null, el("td"), anyBudget ? el("td") : null], num(c.total)));
+        rows.push(el("tr", { class: "click child" + (folded ? " fine" : ""), onclick: function () { openLines(c.cat + (win ? winWord() : ""), catLines(c.cat), "category", win ? FROM_QUICKEN : null); } },
+          el("td", { title: c.cat }, short, more()), win ? monthCells(c.months, true) : state.byMonth ? monthCells(monthsOf(catLines(c.cat)), true)
+          : [barTd(0, Math.abs(c.total), 0, big, c.total > 0 ? "in faint" : "out faint"), split ? [el("td"), el("td")] : null, el("td"), anyBudget ? [el("td"), el("td")] : null], num(c.total)));
       });
+    }
+    list.filter(function (b) { return smalls.indexOf(b) === -1; }).forEach(function (b) { addRow(b, false); });
+    if (smalls.length) {
+      var sm = { plain: 0, out: 0, budget: null, left: null, total: 0 };
+      smalls.forEach(function (b) {
+        var o = one[b.s.name] || 0;
+        sm.plain += b.s.total + o; sm.out += o; sm.total += b.s.total;
+        if (b.gl.goal.cents !== null) sm.budget = (sm.budget || 0) + b.gl.goal.cents;
+        if (b.row.left !== null && b.row.left !== undefined) sm.left = (sm.left || 0) + b.row.left;
+      });
+      rows.push(el("tr", { class: "click" + (foldOpen ? " opened" : ""), "data-fold": "small", onclick: function () { state.open["spend:small"] = !foldOpen; render(); } },
+        el("td", { "data-s": "Smaller categories" }, caret(foldOpen), "Smaller categories, " + smalls.length), el("td", { class: "barcell" }),
+        !split ? null : [num(sm.plain), sm.out ? num(-sm.out) : el("td", { class: "num nothing", "data-v": 0, text: "" })],
+        sm.budget === null ? el("td") : num(sm.budget), sm.left === null ? el("td") : num(sm.left), el("td"), num(sm.total)));
+      if (foldOpen) smalls.forEach(function (b) { addRow(b, true); });
+    }
+    var outs = sum(Object.keys(one).map(function (k) { return one[k]; })), whole = win ? WIN.measures.personal : y.measures.personal;
+    // the total row adds up its own columns. A goal of his own for all spending, typed on Goals, is another number: it gets a row of its own under the total
+    // with a budget on only some categories there is no whole budget to hold all spending against, so the two cells stay empty: the same test as the plan's
+    var allBudget = null, allLeft = null;
+    if (anyBudget && planOf(state.year).byCats) B.forEach(function (b) {
+      if (b.gl.goal.cents !== null) allBudget = (allBudget || 0) + b.gl.goal.cents;
+      if (b.row.left !== null && b.row.left !== undefined) allLeft = (allLeft || 0) + b.row.left;
     });
-    var outs = sum(Object.keys(one).map(function (k) { return one[k]; }));
-    rows.push(el("tr", { class: "total" }, el("td", { text: "Personal spending" }), state.byMonth ? monthCells(y.measures.personal.months) : [el("td"), split ? [num(total + outs), num(-outs)] : null, anyBudget ? [el("td"), el("td")] : el("td", { class: "num", text: "100%" })], num(total)));
+    rows.push(el("tr", { class: "total", "data-row": "personal" }, el("td", { text: "Personal spending" }), wide ? monthCells(whole.months) : [el("td"), split ? [num(total + outs), num(-outs)] : null, anyBudget ? allBudget === null ? [el("td"), el("td"), el("td")] : [num(allBudget), overCell(allLeft), el("td")] : el("td", { class: "num", text: "100%" })], num(whole.total)));
+    if (anyBudget && !wide && g && g.goal.cents !== null && g.goal.cents !== allBudget)
+      rows.push(el("tr", { class: "fixed owngoal", "data-row": "own-goal" }, el("td", { text: "Your own goal" }), el("td"), split ? [el("td"), el("td")] : null, num(g.goal.cents), overCell(total - g.goal.cents), el("td"), el("td")));
     var paceHead = th("Against budget"); paceHead.classList.add("signed");
-    var head = [th("Category")].concat(state.byMonth ? monthHead() : [th(""), split ? [th("Without one-offs", true), th("One-offs", true)] : null, anyBudget ? [th("Budget", true), paceHead] : th("Share", true)], [th(state.byMonth ? "Year" : state.year + soFar(), true, "year-total")]);
-    return card(null, null, el("div", { class: "bar" }, el("h3", { text: "Spending by category" }), el("span", { class: "spacer" }), el("button", { type: "button", onclick: function () { openLines("Personal spending", lines, "category"); } }, "See every line"), monthToggle()),
-      split && !state.byMonth ? swatches([["out", "Without one-offs"], ["oneoff", "One-offs"]]) : null, table(state.byMonth ? "months" : "bars pl" + (anyBudget ? " budgeted" : ""), head, rows, "spending"));
+    var head = [th("Category")].concat(win ? winHead() : state.byMonth ? monthHead() : [th(""), split ? [th("Without one-offs", true), th("One-offs", true)] : null, anyBudget ? [th("Budget", true), th("Left", true), paceHead] : th("Share", true)], [th(win ? "12 months" : state.byMonth ? "Year" : state.year + soFar(), true, "year-total")]);
+    return named("categories", card(null, null, el("div", { class: "bar" }, el("h3", { text: "Spending by category" }), el("span", { class: "spacer" }), el("button", { type: "button", onclick: function () { openLines("Personal spending" + (win ? winWord() : ""), all, "category", win ? FROM_QUICKEN : null); } }, "See every line"), monthToggle()),
+      split && !wide ? swatches([["out", "Without one-offs"], ["oneoff", "One-offs"]]) : null, table(wide ? "months" : "bars pl" + (anyBudget ? " budgeted" : ""), head, rows, "spending")));
   }
 
   // ---------------------------------------------------------------- investments and real estate
@@ -985,7 +1146,7 @@
     var top = T ? keyRow({ l: "Your investments, " + C.usDate(T.to), v: T.end }, [
         tileBox("Up, without your deposits", signed(T.gain), C.percent(T.ret, 1) + " return", null, exact(T.gain), "strong"), tileBox("You put in", signed(T.added), gainSpan(T) || "cash in less cash out", null, exact(T.added)),
         tileBox("Up, with your deposits", signed(T.end - T.start), C.percent((T.end - T.start) / T.start, 1), null, exact(T.end - T.start)), tileBox("Dividends and interest", amt(M.investment_income.total), "paid out, " + state.year + soFar(), function () { openMeasure("investment_income"); }, exact(M.investment_income.total))])
-      : keyRow({ l: "Dividends and interest, " + state.year + soFar(), v: M.investment_income.total, pills: [deltaChip(M.investment_income.total, prevMeasure("investment_income"))] });
+      : keyRow({ l: "Dividends and interest, " + state.year + soFar(), v: M.investment_income.total, pills: [sinceChip("investment_income", M.investment_income.total, prevMeasure("investment_income"))] });
     return [top, grid(col(7, byAcc, paid), col(5, trend, !T ? null : bridgeCard(T)))];
   }
   /** From the value at the start to the value now: what you put in, and what the market did. */
@@ -1038,7 +1199,7 @@
     });
     var total = y.measures.rental_net.total, g = goalLine("rental_net", "Rental cash flow", total, state.year);
     var before = sum(R.before_mortgage);
-    return [keyRow({ l: "Rentals, after mortgages, " + state.year + soFar(), v: total, pills: [g.goal.cents === null ? null : pacePill(g.pace), deltaChip(total, prevMeasure("rental_net"))] }, tiles.concat([tileBox("Mortgages paid", amt(before - total), "out of " + amt(before) + " before them", null, exact(before - total))])),
+    return [keyRow({ l: "Rentals, after mortgages, " + state.year + soFar(), v: total, pills: [g.goal.cents === null ? null : pacePill(g.pace), sinceChip("rental_net", total, prevMeasure("rental_net")), lastYearNote("measures", "rental_net")] }, tiles.concat([tileBox("Mortgages paid", amt(before - total), "out of " + amt(before) + " before them", null, exact(before - total))])),
       reToggle(),
       grid(col(7, card("By property", null, table(null, head, rows, "rental"),
           fold("rental:how", "How this is worked out", function () {
@@ -1047,7 +1208,22 @@
           }))),
         col(5, trendCard("rental", "Rental cash flow through the year", y, { series: [{ name: "Rental cash flow", color: X.colors.blue, values: y.measures.rental_net.months }], goal: g.goal.cents, first: "month" }),
           card("Mortgage payments", null, table(null, [th("Property"), th("Months paid", true), th("Months with no payment"), th("Months with more than one")], payRows)))),
+      rentalWindowCard(props),
       card("Rent by the month it is for", null, table("months", [th("Property")].concat(monthHead(), [th("Year", true)]), rentRows))];
+  }
+  /** Rentals after mortgages for each of the last 12 months: a row for each rental, and the rows add up to the window's total. */
+  function rentalWindowCard(props) {
+    if (!hasWindow()) return null;
+    function test(key) {
+      return function (t) { return t.k.indexOf("rental_net") !== -1 && (key === "entry" ? !!t.e : !t.e && (key === "" ? props.indexOf(t.t) === -1 : t.t === key)); };
+    }
+    var rows = WIN.rental.map(function (r) {
+      var o = opener(function () { openLines(r.label + winWord(), winLines(test(r.key)), "category", FROM_QUICKEN); });
+      o.class = "click"; o["data-row"] = r.key || "none";
+      return el("tr", o, el("td", null, r.label, more()), monthCells(r.months, true), num(r.total));
+    });
+    rows.push(el("tr", { class: "total", "data-row": "total" }, el("td", { text: "Rentals, after mortgages" }), monthCells(WIN.measures.rental_net.months), num(WIN.measures.rental_net.total)));
+    return named("rentals12", card(PER.rules.words.rentals_title, null, table("months", [th("Rental")].concat(winHead(), [th("12 months", true)]), rows)));
   }
   function tabRealEstate() { return state.re === "development" ? tabDevelopment() : tabRental(); }
   function reToggle() { return el("div", { class: "bar picker" }, toggle([["rental", "Rentals"], ["development", "Development"]], state.re, function (v) { state.re = v; go(); })); }
@@ -1155,7 +1331,7 @@
     var est = F.total !== null, rows = [], width = 2 + (before ? 1 : 0) + (data ? 1 : 0) + (est ? 1 : 0);
     P.lines.forEach(function (l) {
       var f = F.by[l.key], id = "goal:" + l.key, open = !!state.open[id], can = !!(f || l.about), o = can ? opener(function () { state.open[id] = !open; render(); }) : {};
-      var box = l.key === "personal" && P.byCats ? el("td", { class: "num", "data-v": l.plan }, el("b", { title: exact(l.plan), text: amt(l.plan) }), el("span", { class: "goal-from", text: "from the categories" })) : planInput(year, l.key, l.l, false, l.sign);
+      var box = l.key === "personal" && P.byCats ? el("td", { class: "num", "data-v": l.plan, "data-m": "1" }, el("b", { title: exact(l.plan), text: amt(l.plan) }), el("span", { class: "goal-from", text: "from the categories" })) : planInput(year, l.key, l.l, false, l.sign);
       var name = el("td", o, can ? caret(open) : el("span", { class: "caret" }), l.l); if (can) name.className = "click";
       rows.push(el("tr", { class: open ? "opened" : null, "data-goalrow": l.key }, name, before ? l.now === null ? el("td") : num(l.now) : null, data ? num(l.actual) : null, est ? f ? num(f.v) : el("td") : null, box));
       if (!open) return;
@@ -1216,7 +1392,7 @@
         state.goalMsg = !empty && res.warning ? { key: key, year: year, kind: "warn", text: res.warning } : null;
         scheduleRender();
       }, onfocus: function () { input.select(); }, onkeydown: function (e) { if (e.key === "Enter") input.blur(); } });
-    return el("td", { class: "num", "data-v": turn(g.cents) }, input, g.source === "typed" ? el("span", { class: "goal-from", text: "you set it" }) : null, msg);
+    return el("td", { class: "num", "data-v": turn(g.cents), "data-m": "1" }, input, g.source === "typed" ? el("span", { class: "goal-from", text: "you set it" }) : null, msg);
   }
   function changeBuy(id, patch) {
     buys = buys.map(function (p) { if (p.id !== id) return p; var q = {}; Object.keys(p).forEach(function (k) { q[k] = p[k]; }); Object.keys(patch).forEach(function (k) { q[k] = patch[k]; }); q.at = new Date().toISOString(); return q; });
@@ -1410,7 +1586,7 @@
   function mathTable(it, alone) {
     var P = REC.rules.text.page, rows = it.math.concat(alone && it.alone ? it.alone.math : []);
     return [table("tight", [th(P.math), th("", true), th("")], rows.map(function (m) {
-      return el("tr", null, el("td", { text: m.l }), m.v === undefined ? cnt(m.n) : m.c ? el("td", { class: "num", "data-v": m.v, text: C.money(m.v) }) : num(m.v), el("td", { class: "note", text: m.t || "" }));
+      return el("tr", null, el("td", { text: m.l }), m.v === undefined ? cnt(m.n) : m.c ? el("td", { class: "num", "data-v": m.v, "data-m": "1", text: C.money(m.v) }) : num(m.v), el("td", { class: "note", text: m.t || "" }));
     })), (it.notes || []).map(function (n) { return el("p", { class: "note", text: n }); }),
       (it.facts || []).map(function (f) { return el("p", { class: "note", text: fill(P.fact, { what: f.what, source: f.source, date: C.usDate(f.date), until: C.usDate(f.until) }) + (f.stale ? " (" + REC.rules.names.stale + ")" : "") }); }),
       it.rank_why ? el("p", { class: "note", text: it.rank_why }) : null];
@@ -1562,7 +1738,7 @@
   }
   function tabStatus() {
     var m = DATA.meta;
-    function cents(v) { return el("td", { class: "num", "data-v": v, text: C.money(v) }); }       // the bank comparison is always to the cent
+    function cents(v) { return el("td", { class: "num", "data-v": v, "data-m": "1", text: C.money(v) }); }       // the bank comparison is always to the cent
     var bank = C.bankSummary(DATA.accounts_status);
     var acc = DATA.accounts_status.map(function (s) {
       var state = s.pull === null ? null : s.matched || (s.diff ? "never" : "now");
@@ -1572,14 +1748,14 @@
         : state === "earlier" ? el("span", { class: "pill plain", title: "Quicken matched the bank's balance in this pull. The lines added since explain the whole difference, and no bank balance has confirmed them yet." + (s.early ? " " + plural(s.early, "of them is", "of them are") + " dated well before the pull. Action items lists what to check." : ""), text: "Matched, then " + plural(s.since, "line", "lines") + " added" })
         : el("span", { class: "pill good", text: "Matches" });
       var since = state !== "earlier" ? el("td", { class: "num nothing", "data-v": 0, text: "" })
-        : el("td", { class: "num", "data-v": s.diff, title: "The lines added since this account matched the bank come to " + C.money(s.diff) + ".", text: C.money(s.diff) });
+        : el("td", { class: "num", "data-v": s.diff, "data-m": "1", title: "The lines added since this account matched the bank come to " + C.money(s.diff) + ".", text: C.money(s.diff) });
       return el("tr", null, el("td", { text: s.label }), cents(s.quicken), s.pull === null ? el("td", { class: "num missing", text: "not in the pull" }) : cents(s.pull), el("td", null, pill), bank.moved ? since : null);
     });
     var checked = START.lastCheck();
     function clock(d) { return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }
     var facts = [["App version", window.HUB_APP_VERSION], ["Data built", C.usDate(m.built_at.slice(0, 10)) + " at " + m.built_at.slice(11, 16)], ["Built by builder version", m.builder_version + ", rules version " + m.rules_version],
       ["Quicken export", m.export_file], ["Last bank line", C.usDate(m.export_last_date)], ["Bank pull file", m.pull_file || "none loaded"], ["Bank pull as of", C.usDate(m.pull_as_of) || "none"],
-      ["Earlier export for comparison", DATA.previous ? DATA.previous.export_file : "none yet"], ["Years with data", Object.keys(DATA.years).join(", ")],
+      ["Earlier export for comparison", DATA.previous ? DATA.previous.export_file : DATA.since_words ? DATA.since_words.none : "none yet"], ["Years with data", Object.keys(DATA.years).join(", ")],
       ["Amounts are shown", RULE === "whole_dollars" ? "Rounded to the dollar. Point at one for the cents." : "To the cent"],
       ["Goals are kept", "In this browser, and in goals files you save"],
       REC ? [REC.rules.names.tab, REC.review.status] : null,
@@ -1615,10 +1791,137 @@
           fold("status:how", "How to read this", function () { return [para("Each balance in Quicken beside the bank's balance in the latest monthly pull, to the cent."), bank.moved ? para("Lines added since an account matched have not been confirmed by a bank balance yet. Action items lists them.") : null]; })))];
   }
 
+  // ---------------------------------------------------------------- since your last update
+  /** What is behind a "since" chip: the dates, the move in Savings, the measures behind it, the lines and the flags. own is the chip's own measure. */
+  function sincePanel(own) {
+    var S = DATA.since, W = DATA.since_words, y = DATA.years[String(DATA.meta.last_year)], parts = y.views.savings.parts;
+    var view = C.sinceRows(S, own === "savings" ? null : own, parts), L = DATA.labels;
+    function close() { state.drill = null; render(); }
+    function moveTd(v) { var td = num(v, { plus: true }); td.classList.add(v < 0 ? "down" : "up"); return td; }
+    var rows = view.rows.filter(function (r) { return !r.beside; }).map(function (r) { return el("tr", { "data-row": r.k }, el("td", { text: r.l || L.measures[r.k] }), moveTd(r.move)); });
+    if (view.rest) rows.push(el("tr", { "data-row": "rest" }, el("td", { class: "quiet", text: W.rest }), moveTd(view.rest)));
+    rows.push(el("tr", { class: "total", "data-row": "move" }, el("td", { text: L.views.savings.label }), moveTd(S.move)));
+    view.rows.filter(function (r) { return r.beside; }).forEach(function (r) { rows.push(el("tr", { class: "fixed", "data-row": r.k }, el("td", { text: L.measures[r.k] }), moveTd(r.move))); });
+    var byYear = S.years.length > 1 ? table("tight", [th("Year"), th("At " + shortDate(S.from), true), th("Now", true), th("Move", true)], S.years.map(function (r) {
+      return el("tr", { "data-year": r.y }, el("td", { text: r.y }), r.before === null ? el("td", { class: "num quiet", text: "new year" }) : num(r.before), num(r.now), moveTd(r.move));
+    })) : null;
+    function group(key, list, body) {
+      if (!list.length) return null;
+      return fold("since:" + key, key === "new" ? list.length + " " + W[key] + (list.length === 1 ? " line" : " lines") : plural(list.length, "line", "lines") + " " + W[key], body);
+    }
+    var lines = !S.lines ? el("p", { class: "note", "data-since-lines": "later", text: W.lines_later }) : [
+      group("new", S.lines["new"], function () { return lineTable(linesOf(S.lines["new"]), "since-new"); }),
+      group("changed", S.lines.changed, function () {
+        return table("tight", [th("Date"), th("Payee"), th("Amount", true), th("Was")], S.lines.changed.map(function (c) {
+          var t = DATA.tx[c.ix], was = [c.was.d !== t.d ? "dated " + shortDate(c.was.d) : null, c.was.c !== t.c ? c.was.c || "No category" : null, c.was.t !== t.t ? c.was.t || "no tag" : null, c.was.m !== (t.m || "") ? "another memo" : null].filter(Boolean).join(", ");
+          return el("tr", null, dateTd(t.d), el("td", { text: t.p || t.m || "" }), num(t.v), el("td", { class: "quiet", text: was }));
+        }), "since-changed");
+      }),
+      group("gone", S.lines.gone, function () { return itemTable(S.lines.gone, "since-gone"); })];
+    var ids = S.flags, found = !ids ? [] : (DATA.flags ? DATA.flags.items : []).filter(function (f) { return ids.indexOf(f.id) !== -1; });
+    var flags = !ids ? el("p", { class: "note", "data-since-flags": "later", text: W.flags_later }) : !found.length ? null
+      : [el("h4", { text: W.new_flags }), el("ul", { class: "plain needs" }, found.map(function (f) { return el("li", { class: "click", "data-flag": f.id, onclick: function () { go("actions"); } }, el("span", { class: "dot " + (f.level === "act" ? "bad" : "warn"), "aria-hidden": "true" }), el("span", { text: f.title })); }))];
+    return el("aside", { class: "drill since" },
+      el("header", null, el("button", { type: "button", class: "close", onclick: close }, "Close"), el("div", { class: "crumbs", text: C.usDate(S.from) + " to " + C.usDate(S.to) }),
+        el("h2", { text: W.title }), el("div", { class: "sum", "data-v": S.move, title: exact(S.move), text: signed(S.move) })),
+      el("div", { class: "scroll" }, byYear, table("tight", [], rows), lines, flags));
+  }
+
+  // ---------------------------------------------------------------- search, save and print
+  function searching() { return !!DATA.search_rules && state.search.q.trim() !== ""; }
+  function typed(e) {
+    var box = e.target, at = box.selectionStart;
+    state.search.q = box.value; state.search.all = false; state.drill = null;
+    if (!searching()) { state.search.year = "all"; state.search.account = ""; }      // an emptied box ends the search: the next one starts on all years and all accounts
+    render();
+    var again = document.querySelector("input.search");
+    if (again) { again.focus(); try { again.setSelectionRange(at, at); } catch (x) { /* a browser that cannot place the caret leaves it where it is */ } }
+  }
+  function pickBox(label, options, value, set) {
+    var box = el("select", { class: "pick", "aria-label": label, onchange: function () { set(box.value); state.search.all = false; render(); } }, options.map(function (o) { return el("option", { value: o[0], selected: o[0] === value }, o[1]); }));
+    return box;
+  }
+  /** The lines found for what is typed, in place of the tab, until the box is cleared or a tab is clicked. */
+  function searchView() {
+    var R = DATA.search_rules, Q = state.search, T = R.text, yrs = Object.keys(DATA.years), through = {}, names = {};
+    yrs.forEach(function (y) { through[y] = DATA.years[y].through; });
+    DATA.tx.forEach(function (t) { names[t.a] = true; });
+    var pool = DATA.tx.filter(function (t) { return (Q.year === "all" || String(t.y) === Q.year) && (!Q.account || t.a === Q.account); });
+    var res = C.searchLines(pool, Q.q, R), months = C.spanMonths(through, Q.year, DATA.meta.last_year), S = C.searchSummary(res.lines, months);
+    var picks = el("div", { class: "bar picker" }, yrs.length > 1 ? pickBox("Years searched", [["all", "All years"]].concat(yrs.map(function (y) { return [y, y]; })), Q.year, function (v) { Q.year = v; }) : null,
+      pickBox("Account searched", [["", "All accounts"]].concat(Object.keys(names).sort().map(function (a) { return [a, a]; })), Q.account, function (v) { Q.account = v; }),
+      res.offer ? el("button", { type: "button", class: "linkbtn", "data-offer": res.offer.n, onclick: function () { Q.q = "$" + res.offer.dollars; Q.all = false; render(); } }, fill(T.offer, { n: res.offer.n, s: res.offer.n === 1 ? "" : "s", amount: "$" + res.offer.dollars.toLocaleString("en-US") })) : null,
+      el("span", { class: "spacer" }), res.lines.length ? el("button", { type: "button", "data-save": "search", onclick: function () { saveLines(res.lines, "search"); } }, "Save as CSV") : null);
+    var limit = el("p", { class: "note", "data-search-limit": "1", text: T.limit });
+    if (!res.lines.length) return [picks, card(null, null, el("p", { "data-search-none": "1", text: T.none }), limit)];
+    var sorted = res.lines.slice().sort(function (a, b) { return a.d < b.d ? 1 : a.d > b.d ? -1 : 0; }), shown = Q.all ? sorted : sorted.slice(0, R.show_first);
+    var rows = shown.map(function (t) {
+      return el("tr", null, dateTd(t.d), el("td", { class: "clip", title: t.a, text: t.a }), el("td", { title: t.m || null, text: t.p || t.m || "" }), el("td", { class: "clip", title: t.c || "", text: t.c || "No category" }), el("td", { class: "clip", title: t.t || "", text: t.t || "" }), num(t.v));
+    }).concat([el("tr", { class: "total" }, el("td", { colspan: "5", text: shown.length < sorted.length ? "First " + shown.length + " of " + plural(sorted.length, "line", "lines") : plural(sorted.length, "line", "lines") }), num(S.total))]);
+    var tagRows = S.tags.map(function (g) { return el("tr", { "data-tag": g.tag || "none" }, el("td", { text: g.tag || "No tag" }), cnt(g.count), num(g.total)); }).concat([el("tr", { class: "total" }, el("td", { text: "Total" }), cnt(S.count), num(S.total))]);
+    var graph = X.chart({ kind: "columns", labels: S.by_month.map(function (b, i) { return MONTHS[Number(b.ym.slice(5, 7)) - 1] + (S.by_month.length > 12 && (i === 0 || b.ym.slice(5, 7) === "01") ? " '" + b.ym.slice(2, 4) : ""); }), titles: S.by_month.map(function (b) { return C.monthTitle(b.ym); }), upto: S.by_month.length, fmt: amt, title: "Lines found, by month", height: 190,
+      series: [{ name: "Found", color: X.colors.blue, signed: true, values: S.by_month.map(function (b) { return b.v; }) }],
+      open: function (j) { var ym = S.by_month[j].ym; openLines(C.monthTitle(ym), res.lines.filter(function (t) { return t.d.slice(0, 7) === ym; }), "category", FROM_QUICKEN); } });
+    graph.setAttribute("data-values", S.by_month.map(function (b) { return b.v; }).join(","));
+    return [picks, keyRow({ l: res.by_amount ? "Lines of about $" + res.dollars.toLocaleString("en-US") : "Found", v: S.total }, [
+        tileBox("Lines", String(S.count), Q.year === "all" && yrs.length > 1 ? "in " + yrs[0] + " to " + yrs[yrs.length - 1] : "in " + (Q.year === "all" ? yrs[0] : Q.year)),
+        S.average === null ? null : tileBox("Average", amt(S.average), fill(T.over, { n: S.months, s: S.months === 1 ? "" : "s" }), null, exact(S.average), "average")]),
+      row(col(4, card("By tag", null, table("tight", [th("Tag"), th("Lines", true), th("Amount", true)], tagRows, "search-tags"))), col(8, named("found-months", card("By month", null, graph)))),
+      named("found", card(null, null, table("tight found", [th("Date"), th("Account"), th("Payee"), th("Category"), th("Tag"), th("Amount", true)], rows, "search-lines"),
+        shown.length < sorted.length ? el("button", { type: "button", class: "linkbtn", "data-more": "search", onclick: function () { Q.all = true; render(); } }, "Show all " + sorted.length) : null, limit))];
+  }
+  /** A file made in this browser and handed to its downloads. Nothing is sent anywhere. */
+  function saveFile(name, text) {
+    var a = el("a", { href: URL.createObjectURL(new Blob(["\ufeff" + text], { type: "text/csv;charset=utf-8" })), download: name });
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  function saveLines(lines, what) {
+    var sorted = lines.slice().sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
+    saveFile("finance-hub-" + what + "-" + todayIso() + ".csv", C.csv([["Date", "Account", "Payee", "Memo", "Category", "Tag", "Amount"]].concat(sorted.map(function (t) { return [t.d, t.a, t.p || "", t.m || "", t.c || "", t.t || "", { cents: t.v }]; }))));
+  }
+  /** What a cell shows, for a saved table: money as an exact number, a box you type in as its value, anything else as its words. */
+  function savedCell(cell) {
+    var box = cell.querySelector("input, select, textarea");
+    if (box && box.tagName === "SELECT") return (box.options[box.selectedIndex] || {}).text || "";
+    // a box that holds an amount is saved as that amount: the exact one behind it when the cell knows it, or else what is typed
+    if (box && /\bgoal\b/.test(box.className)) {
+      if (box.value.trim() === "") return "";
+      var typed = /^-?\d[\d,]*(\.\d+)?$/.test(box.value.trim()) ? Math.round(Number(box.value.replace(/,/g, "")) * 100) : null, behind = cell.getAttribute("data-m") ? cell.getAttribute("data-v") : null;
+      if (typed === null) return box.value;
+      return { cents: behind !== null && amt(Number(behind)) === box.value.trim() ? Number(behind) : typed };
+    }
+    if (box) return box.value;
+    if (cell.getAttribute("data-m") && cell.getAttribute("data-v") !== null && !cell.classList.contains("nothing")) return { cents: Number(cell.getAttribute("data-v")) };
+    // a count is saved as a plain number, without the comma it is shown with
+    if (cell.getAttribute("data-v") !== null && cell.textContent.replace(/,/g, "").trim() === cell.getAttribute("data-v")) return cell.getAttribute("data-v");
+    var out = "";
+    (function walk(n) { n.childNodes.forEach(function (k) { if (k.nodeType === 3) out += k.nodeValue; else if (!/\b(chev|caret|arrow)\b/.test(k.className || "") && k.tagName !== "BUTTON") { out += " "; walk(k); out += " "; } }); })(cell);
+    return out.replace(/\s+/g, " ").trim();
+  }
+  /** Every table on the screen of the tab in view, as shown, in one CSV file. */
+  function saveTables() {
+    var name = searching() ? "Search" : TABS.filter(function (t) { return t[0] === state.tab; })[0][1], rows = [["Finance Hub", name], ["Year", searching() ? "" : state.tab === "goals" ? goalYear() : ONE_VIEW.indexOf(state.tab) === -1 ? state.year : ""], ["Data through", DATA.meta.export_last_date], []];
+    Array.prototype.forEach.call(document.querySelectorAll(".main table"), function (tb) {
+      var box = tb.closest(".card"), title = box ? box.querySelector("h3") : null;
+      rows.push([title ? title.textContent : ""]);
+      Array.prototype.forEach.call(tb.rows, function (tr) {
+        var out = [];
+        Array.prototype.forEach.call(tr.cells, function (c) { out.push(savedCell(c)); for (var i = 1; i < (c.colSpan || 1); i++) out.push(""); });
+        rows.push(out);
+      });
+      rows.push([]);
+    });
+    saveFile("finance-hub-" + (searching() ? "search" : state.tab) + "-" + todayIso() + ".csv", C.csv(rows));
+  }
+
   // ---------------------------------------------------------------- frame
   function render() {
     var m = DATA.meta, bank = C.bankSummary(DATA.accounts_status), off = bank.off, stops = DATA.checks.filter(function (c) { return c.level === "stop"; }).length;
-    var F = flagList(), fixCount = F.stop.length + F.act.length, stale = staleDays();
+    var F = flagList(), fixCount = F.stop.length + F.act.length, stale = staleDays(), age = C.ageDays(m.export_last_date, todayIso()), finding = searching();
+    // old enough to say so, and not yet a warning: a quiet line beside the search box
+    var ageNote = C.ageStep(age, DATA.data_age) === "note" ? el("span", { class: "agenote", "data-age": age, text: fill(DATA.data_age.note, { days: age, date: shortDate(m.export_last_date) }) }) : null;
+    var findBox = !DATA.search_rules ? null : el("input", { type: "search", class: "search", "aria-label": "Search", placeholder: DATA.search_rules.text.hint, value: state.search.q || null, autocomplete: "off", spellcheck: "false", oninput: typed });
+    var tools = [el("button", { type: "button", class: "tool", "data-tool": "save", title: "Every table on this screen, as a CSV file", onclick: saveTables }, "Save tables"), el("button", { type: "button", class: "tool", "data-tool": "print", onclick: function () { window.print(); } }, "Print")];
     var yearSel = el("select", { class: "year", "aria-label": "Year", onchange: function () { go(null, yearSel.value); } },
       years().map(function (y) { return el("option", { value: y, selected: y === state.year }, DATA.years[y] ? y : y + " (plan)"); }));
     var pill = stops || off ? el("button", { type: "button", class: "pill bad", onclick: function () { go("actions"); } }, stops ? plural(stops, "problem stops", "problems stop") + " the numbers" : plural(off, "account", "accounts") + " off")
@@ -1630,16 +1933,16 @@
           bank.moved ? "Matched the bank on " + C.usDate(m.pull_as_of) + ", " + plural(bank.since, "line", "lines") + " added since"
             : bank.missing ? "Matches the bank pull, " + plural(bank.missing, "account", "accounts") + " not in it" : "Matches the bank pull");
     var name = TABS.filter(function (t) { return t[0] === state.tab; })[0][1], hasAbout = !!(DATA.tabs && DATA.tabs.tabs[state.tab]), aboutId = "about:" + state.tab;
-    var top = el("header", { class: "top" }, el("h1", { text: name }), ONE_VIEW.indexOf(state.tab) === -1 ? yearSel : null,
-      hasAbout ? el("button", { type: "button", class: "aboutbtn", "aria-expanded": state.open[aboutId] ? "true" : "false", onclick: function () { state.open[aboutId] = !state.open[aboutId]; render(); } }, caret(state.open[aboutId]), "What is real, what is estimated") : null,
-      el("span", { class: "spacer" }), pill);
+    var top = el("header", { class: "top" }, el("h1", { text: finding ? "Search" : name }), finding || ONE_VIEW.indexOf(state.tab) !== -1 ? null : yearSel,
+      finding ? null : hasAbout ? el("button", { type: "button", class: "aboutbtn", "aria-expanded": state.open[aboutId] ? "true" : "false", onclick: function () { state.open[aboutId] = !state.open[aboutId]; render(); } }, caret(state.open[aboutId]), "What is real, what is estimated") : null,
+      el("span", { class: "spacer" }), findBox, tools, el("span", { class: "state" }, ageNote, pill));
     var tabs = el("nav", { class: "tabs" }, el("div", { class: "brand", text: "Finance Hub" }), TABS.map(function (t) {
-      return el("button", { type: "button", "data-tab": t[0], class: (state.tab === t[0] ? "on" : "") + (["savings", "worth", "actions"].indexOf(t[0]) !== -1 ? " gapped" : ""), "aria-current": state.tab === t[0] ? "page" : null, onclick: function () { go(t[0]); } }, t[1],
+      return el("button", { type: "button", "data-tab": t[0], class: (state.tab === t[0] && !finding ? "on" : "") + (["savings", "worth", "actions"].indexOf(t[0]) !== -1 ? " gapped" : ""), "aria-current": state.tab === t[0] && !finding ? "page" : null, onclick: function () { go(t[0]); } }, t[1],
         t[0] === "actions" && fixCount ? el("span", { class: "pill count", text: String(fixCount) }) : null);
     }), el("span", { class: "gap" }), el("button", { type: "button", class: "loaded", title: "Built from " + m.export_file + ". Open Status.", onclick: showStatus }, "Data through " + C.usDate(m.export_last_date), el("span", { class: "ver", text: "version " + window.HUB_APP_VERSION })));
     var fn = { overview: tabOverview, savings: tabSavings, goals: tabGoals, spending: tabSpending, worth: tabWorth, investment: tabInvestment, realestate: tabRealEstate, actions: tabActions, how: tabHow }[state.tab];
     var scrollTop = (document.querySelector(".main") || {}).scrollTop || 0;
-    var main = el("main", { class: "main" }, el("div", { class: "page" }, aboutTab(), fn()));
+    var main = el("main", { class: "main" }, el("div", { class: "page" }, finding ? searchView() : [aboutTab(), fn()]));
     var undo = state.undo ? el("div", { class: "undo" }, el("span", { text: state.undo.label + "." }), el("button", { type: "button", onclick: function () {
       if (state.undo.goals !== undefined) store.goals = JSON.parse(state.undo.goals);
       if (state.undo.notes !== undefined) store.notes = JSON.parse(state.undo.notes);
