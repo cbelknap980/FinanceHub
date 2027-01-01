@@ -1,1 +1,1 @@
-window.HUB_APP_VERSION = "1.7.0";
+window.HUB_APP_VERSION = "1.8.0";
